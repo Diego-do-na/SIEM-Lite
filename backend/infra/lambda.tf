@@ -89,6 +89,12 @@ resource "aws_lambda_function" "detection" {
     filename = data.archive_file.with_shared["detection"].output_path
     source_code_hash = data.archive_file.with_shared["detection"].output_base64sha256
 
+    # Async invocation: an event that fails every retry is kept in the queue (the event_invoke_config below
+    # adds the details of the failure)
+    dead_letter_config {
+        target_arn = aws_sqs_queue.pipeline_dlq.arn
+    }
+
     environment {
         variables = {
             THRESHOLD_TABLE_NAME = aws_dynamodb_table.threshold_tracker.name
@@ -105,6 +111,9 @@ resource "aws_lambda_function" "detection" {
             BASELINE_M_MAX = tostring(var.baseline_m_max)
         }
     }
+
+    # The role must be allowed to send to the queue before Lambda validates the configuration
+    depends_on = [aws_iam_role_policy.dlq_send]
 }
 
 resource "aws_lambda_function" "baseline_updater" {
@@ -117,6 +126,12 @@ resource "aws_lambda_function" "baseline_updater" {
     filename = data.archive_file.with_shared["baseline_updater"].output_path
     source_code_hash = data.archive_file.with_shared["baseline_updater"].output_base64sha256
 
+    # Async invocation: an event that fails every retry is kept in the queue (the event_invoke_config below
+    # adds the details of the failure)
+    dead_letter_config {
+        target_arn = aws_sqs_queue.pipeline_dlq.arn
+    }
+
     environment {
         variables = {
             BASELINE_TABLE_NAME = aws_dynamodb_table.behavior_baseline.name
@@ -127,9 +142,13 @@ resource "aws_lambda_function" "baseline_updater" {
             BASELINE_IP_BUMP_NEW_RANGE = tostring(var.baseline_ip_bump_new_range)
         }
     }
+
+    # The role must be allowed to send to the queue before Lambda validates the configuration
+    depends_on = [aws_iam_role_policy.dlq_send]
 }
 
 resource "aws_lambda_function" "incident_consolidator" {
+    # checkov:skip=CKV_AWS_116:Invoked by a DynamoDB stream, not asynchronously. A Lambda DLQ does not apply; failed batches go to the event source mapping on_failure destination (the pipeline DLQ)
     function_name = "${local.prefix}-incident-consolidator"
     role = aws_iam_role.lambda["incident_consolidator"].arn
     runtime = local.runtime
@@ -148,6 +167,7 @@ resource "aws_lambda_function" "incident_consolidator" {
 }
 
 resource "aws_lambda_function" "incident_exporter" {
+    # checkov:skip=CKV_AWS_116:Invoked by a DynamoDB stream, not asynchronously. A Lambda DLQ does not apply; failed batches go to the event source mapping on_failure destination (the pipeline DLQ)
     function_name = "${local.prefix}-incident-exporter"
     role = aws_iam_role.lambda["incident_exporter"].arn
     runtime = local.runtime
@@ -175,6 +195,12 @@ resource "aws_lambda_function" "weekly_summary" {
     filename = data.archive_file.standalone["weekly_summary"].output_path
     source_code_hash = data.archive_file.standalone["weekly_summary"].output_base64sha256
 
+    # Async invocation: an event that fails every retry is kept in the queue (the event_invoke_config below
+    # adds the details of the failure)
+    dead_letter_config {
+        target_arn = aws_sqs_queue.pipeline_dlq.arn
+    }
+
     environment {
         variables = {
             SNS_TOPIC_ARN = aws_sns_topic.alerts.arn
@@ -185,6 +211,9 @@ resource "aws_lambda_function" "weekly_summary" {
             BEDROCK_MODEL_ID = var.bedrock_model_id
         }
     }
+
+    # The role must be allowed to send to the queue before Lambda validates the configuration
+    depends_on = [aws_iam_role_policy.dlq_send]
 }
 
 resource "aws_lambda_function" "soar_response" {
@@ -197,11 +226,20 @@ resource "aws_lambda_function" "soar_response" {
     filename = data.archive_file.standalone["soar_response"].output_path
     source_code_hash = data.archive_file.standalone["soar_response"].output_base64sha256
 
+    # Async invocation: an event that fails every retry is kept in the queue (the event_invoke_config below
+    # adds the details of the failure)
+    dead_letter_config {
+        target_arn = aws_sqs_queue.pipeline_dlq.arn
+    }
+
     environment {
         variables = {
             THRESHOLD_TABLE_NAME = aws_dynamodb_table.threshold_tracker.name
         }
     }
+
+    # The role must be allowed to send to the queue before Lambda validates the configuration
+    depends_on = [aws_iam_role_policy.dlq_send]
 }
 
 # Streams triggers: the function is invoked by DynamoDB, not by EventBridge
@@ -210,6 +248,17 @@ resource "aws_lambda_event_source_mapping" "incident_consolidator" {
     function_name = aws_lambda_function.incident_consolidator.arn
     starting_position = "LATEST"
     batch_size = 1
+
+    # Without these two limits a poisoned record is retried until it expires (up to a day) and blocks the shard.
+    # After 3 retries the record metadata goes to the dead-letter queue and the stream moves on
+    maximum_retry_attempts = 3
+    bisect_batch_on_function_error = true
+
+    destination_config {
+        on_failure {
+            destination_arn = aws_sqs_queue.pipeline_dlq.arn
+        }
+    }
 
     # Only real TTL expirations: removals done by the DynamoDB service itself
     filter_criteria {
@@ -225,7 +274,7 @@ resource "aws_lambda_event_source_mapping" "incident_consolidator" {
     }
 
     # The role must be allowed to read the stream before the mapping is created
-    depends_on = [aws_iam_role_policy.incident_consolidator]
+    depends_on = [aws_iam_role_policy.incident_consolidator, aws_iam_role_policy.dlq_send]
 }
 
 resource "aws_lambda_event_source_mapping" "incident_exporter" {
@@ -234,10 +283,42 @@ resource "aws_lambda_event_source_mapping" "incident_exporter" {
     starting_position = "LATEST"
     batch_size = 100
 
-    depends_on = [aws_iam_role_policy.incident_exporter]
+    # Same as the consolidator mapping: bisecting isolates the one record that fails inside a batch of 100
+    maximum_retry_attempts = 3
+    bisect_batch_on_function_error = true
+
+    destination_config {
+        on_failure {
+            destination_arn = aws_sqs_queue.pipeline_dlq.arn
+        }
+    }
+
+    depends_on = [aws_iam_role_policy.incident_exporter, aws_iam_role_policy.dlq_send]
+}
+
+# Async invocations (EventBridge, the detection function calling SOAR): 2 retries by Lambda, then the failed
+# event goes to the dead-letter queue with the error details
+resource "aws_lambda_function_event_invoke_config" "async" {
+    for_each = {
+        detection = aws_lambda_function.detection.function_name
+        baseline_updater = aws_lambda_function.baseline_updater.function_name
+        soar_response = aws_lambda_function.soar_response.function_name
+        weekly_summary = aws_lambda_function.weekly_summary.function_name
+    }
+    function_name = each.value
+    maximum_retry_attempts = 2
+
+    destination_config {
+        on_failure {
+            destination = aws_sqs_queue.pipeline_dlq.arn
+        }
+    }
+
+    depends_on = [aws_iam_role_policy.dlq_send]
 }
 
 resource "aws_lambda_function" "api" {
+    # checkov:skip=CKV_AWS_116:Invoked synchronously by API Gateway, the caller gets the error and decides to retry. A DLQ only applies to asynchronous invocations
     for_each = local.functions_api
     function_name = "${local.prefix}-api-${each.key}"
     role = aws_iam_role.lambda["api_${each.key}"].arn

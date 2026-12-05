@@ -88,3 +88,21 @@ resource "aws_cloudwatch_metric_alarm" "pipeline_errors" {
     treat_missing_data = "notBreaching"
     alarm_actions = [aws_sns_topic.ops.arn]
 }
+
+# Anything in the dead-letter queue is an event the pipeline gave up on: it needs a human to look at it
+resource "aws_cloudwatch_metric_alarm" "pipeline_dlq" {
+    alarm_name = "${local.prefix}-pipeline-dlq-not-empty"
+    alarm_description = "The pipeline dead-letter queue has messages: an event failed every retry"
+    namespace = "AWS/SQS"
+    metric_name = "ApproximateNumberOfMessagesVisible"
+    dimensions = {
+        QueueName = aws_sqs_queue.pipeline_dlq.name
+    }
+    statistic = "Maximum"
+    period = 300
+    evaluation_periods = 1
+    threshold = 0
+    comparison_operator = "GreaterThanThreshold"
+    treat_missing_data = "notBreaching"
+    alarm_actions = [aws_sns_topic.ops.arn]
+}

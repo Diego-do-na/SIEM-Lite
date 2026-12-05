@@ -66,21 +66,57 @@ resource "aws_cloudwatch_event_rule" "weekly_summary" {
 resource "aws_cloudwatch_event_target" "config_changes" {
     rule = aws_cloudwatch_event_rule.config_changes.name
     arn = aws_lambda_function.detection.arn
+
+    dead_letter_config {
+        arn = aws_sqs_queue.pipeline_dlq.arn
+    }
+
+    retry_policy {
+        maximum_retry_attempts = 3
+        maximum_event_age_in_seconds = 3600
+    }
 }
 
 resource "aws_cloudwatch_event_target" "denied_access" {
     rule = aws_cloudwatch_event_rule.denied_access.name
     arn = aws_lambda_function.detection.arn
+
+    dead_letter_config {
+        arn = aws_sqs_queue.pipeline_dlq.arn
+    }
+
+    retry_policy {
+        maximum_retry_attempts = 3
+        maximum_event_age_in_seconds = 3600
+    }
 }
 
 resource "aws_cloudwatch_event_target" "baseline_feed" {
     rule = aws_cloudwatch_event_rule.baseline_feed.name
     arn = aws_lambda_function.baseline_updater.arn
+
+    dead_letter_config {
+        arn = aws_sqs_queue.pipeline_dlq.arn
+    }
+
+    retry_policy {
+        maximum_retry_attempts = 3
+        maximum_event_age_in_seconds = 3600
+    }
 }
 
 resource "aws_cloudwatch_event_target" "weekly_summary" {
     rule = aws_cloudwatch_event_rule.weekly_summary.name
     arn = aws_lambda_function.weekly_summary.arn
+
+    dead_letter_config {
+        arn = aws_sqs_queue.pipeline_dlq.arn
+    }
+
+    retry_policy {
+        maximum_retry_attempts = 3
+        maximum_event_age_in_seconds = 3600
+    }
 }
 
 resource "aws_lambda_permission" "config_changes" {

@@ -203,6 +203,29 @@ resource "aws_iam_role_policy" "soar_response" {
     policy = data.aws_iam_policy_document.soar_response.json
 }
 
+# Dead-letter queue: Lambda sends failed async events (destinations, dead_letter_config) and failed stream
+# batches with the role of the function itself. The API functions are synchronous, so they do not get this
+locals {
+    dlq_roles = toset([
+        "detection", "baseline_updater", "soar_response", "weekly_summary",
+        "incident_consolidator", "incident_exporter"
+    ])
+}
+
+data "aws_iam_policy_document" "dlq_send" {
+    statement {
+        actions = ["sqs:SendMessage"]
+        resources = [aws_sqs_queue.pipeline_dlq.arn]
+    }
+}
+
+resource "aws_iam_role_policy" "dlq_send" {
+    for_each = local.dlq_roles
+    name = "dlq-send"
+    role = aws_iam_role.lambda[each.key].id
+    policy = data.aws_iam_policy_document.dlq_send.json
+}
+
 # API functions: read-only access to the incidents, one policy per function
 data "aws_iam_policy_document" "api_incidents" {
     statement {

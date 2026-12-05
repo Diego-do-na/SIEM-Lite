@@ -14,8 +14,6 @@ skip-check:
   - CKV_AWS_115
 
   # ---- Resilience ----
-  # DEBT for 1.1. Lambda dead letter queue: a failed event is lost after the retries
-  - CKV_AWS_116
   # S3 cross-region replication: disaster recovery, not a security baseline, cost without benefit here
   - CKV_AWS_144
   # S3 versioning: the buckets hold derived copies of incident_reports, which is the source of truth (kept forever, with PITR)
