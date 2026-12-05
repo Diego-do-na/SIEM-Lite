@@ -3,7 +3,8 @@
 // Everything shown comes from the incident record; nothing is inferred beyond the tables in js/mitre.js.
 
 import * as data from "../data.js";
-import { el, svg, icon, ICONS, sevBadge, sevClass, sevOfScore, SEVERITIES, techName, userShort, accountOf, shortDate, clock, fmtDuration, fmtNum, countUp, plural } from "../dom.js";
+import { el, svg, icon, ICONS, sevBadge, sevClass, sevOfScore, SEVERITIES, techName, userShort, accountOf, shortDate, clock, fmtDuration, fmtNum, countUp, plural, isCorrelated } from "../dom.js";
+import { entityLink } from "../links.js";
 import { actionInfo, tacticOf } from "../mitre.js";
 import { techChip } from "./ui.js";
 
@@ -106,11 +107,27 @@ function hero(item, rows, ok, failed) {
             el("h1", { text: techName(technique) || "Security incident" }),
             el("p", { class: "inc-lede", text: info && rows[0] ? info.what : "Activity recorded by the detection rules." }),
             el("dl", { class: "inc-facts" }, [
-                ["IAM user", userShort(item.userIdentity)], ["Source IP", item.sourceIPAddress], ["Region", rows.map((r) => r.region).find(Boolean) || item.awsRegion || ""],
+                ["IAM user", userShort(item.userIdentity)], ["Source IP", isCorrelated(item) ? "" : item.sourceIPAddress], ["Region", rows.map((r) => r.region).find(Boolean) || item.awsRegion || ""],
                 ["When", shortDate(new Date(Number(item.timestamp) * 1000)) + " · " + clock(item.timestamp) + " UTC"]
             ].filter(([, v]) => v).map(([k, v]) => el("div", {}, [el("dt", { text: k }), el("dd", { text: String(v) })]))),
+            correlatedNote(item),
             el("div", { class: "inc-chips" }, (item.mitreTechniques || []).map((t) => techChip(t, { showName: true })))
         ])
+    ]);
+}
+
+// Same user from several addresses: the note says so, the block lists the addresses (each links to its entity page)
+function correlatedNote(item) {
+    if (item.correlation !== "ip-rotation") return null;
+    const n = (item.sourceIPs || []).length;
+    return el("p", { class: "inc-corr", text: "Correlated: same user from " + n + " IPs" });
+}
+
+function sourceIps(item) {
+    const ips = item.sourceIPs || [];
+    if (item.correlation !== "ip-rotation" || !ips.length) return null;
+    return block("Source IPs", plural(ips.length, "address") + " used by the same user in the window", [
+        el("ul", { class: "inc-ips" }, ips.map((ip) => el("li", {}, [entityLink("ip", ip)])))
     ]);
 }
 
@@ -118,7 +135,8 @@ function happened(item, rows) {
     const total = rows.reduce((n, r) => n + r.count, 0);
     const top = rows[0];
     const paragraphs = [];
-    paragraphs.push(`${userShort(item.userIdentity)} made ${plural(total, "API call")} from ${item.sourceIPAddress}, between ${clock(item.firstSeen)} and ${clock(item.lastSeen)} UTC (${fmtDuration(item.duration)}).`);
+    const origin = isCorrelated(item) ? plural((item.sourceIPs || []).length, "source IP") : item.sourceIPAddress;
+    paragraphs.push(`${userShort(item.userIdentity)} made ${plural(total, "API call")} from ${origin}, between ${clock(item.firstSeen)} and ${clock(item.lastSeen)} UTC (${fmtDuration(item.duration)}).`);
     if (top) {
         const share = Math.round((top.score / Math.max(1, rows.reduce((n, r) => n + r.score, 0))) * 100);
         paragraphs.push(`${top.name} weighs the most: ${share}% of the score. ${actionInfo(top.name).what}`);
@@ -198,7 +216,7 @@ function timeline(item) {
 function details(item, rows) {
     const region = rows.map((r) => r.region).find(Boolean) || item.awsRegion || "";
     return block("Details", null, [el("dl", { class: "kv one" }, [
-        ["IAM user", userShort(item.userIdentity)], ["Source IP", item.sourceIPAddress], ["AWS account", accountOf(item.userIdentity)], ["Region", region],
+        ["IAM user", userShort(item.userIdentity)], ["Source IP", isCorrelated(item) ? "" : item.sourceIPAddress], ["AWS account", accountOf(item.userIdentity)], ["Region", region],
         ["Duration", fmtDuration(item.duration)], ["Incident ID", item.incidentId]
     ].filter(([, v]) => v).map(([k, v]) => el("div", {}, [el("dt", { text: k }), el("dd", { class: k === "Incident ID" ? "wrap" : "", text: String(v) })])))]);
 }
@@ -220,7 +238,7 @@ function render(item) {
         hero(item, rows, ok, failed),
         el("div", { class: "inc-layout" }, [
             el("div", { class: "inc-main" }, [happened(item, rows), breakdown(item, rows), triage(item)]),
-            el("aside", { class: "inc-side" }, [response(item, rows), attack(item), timeline(item), details(item, rows)])
+            el("aside", { class: "inc-side" }, [response(item, rows), sourceIps(item), attack(item), timeline(item), details(item, rows)])
         ])
     ];
 }

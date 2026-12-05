@@ -1,7 +1,7 @@
 // Shared building blocks for the views: cards with loading, error and empty states,
 // and the incident table used by Overview and Incidents.
 
-import { el, icon, ICONS, sevBadge, sevClass, relTime, relTimeShort, fullDate, userShort, techName, attachTip, fmtNum } from "../dom.js";
+import { el, icon, ICONS, sevBadge, sevClass, relTime, relTimeShort, fullDate, userShort, isCorrelated, plural, techName, attachTip, fmtNum } from "../dom.js";
 import { emptyBlock } from "../charts.js";
 import { openFocus, closeFocus } from "../focus.js";
 import { explainView } from "../explain.js";
@@ -129,7 +129,7 @@ export function incidentTable({ onOpen }) {
             el("td", {}, [sevBadge(item.severity)]),
             timeCell,
             el("td", { class: "who-cell" }, [el("b", {}, [entityLink("user", userShort(item.userIdentity), { mono: false })]), technique ? el("small", { text: technique }) : null]),
-            el("td", { class: "hide-md" }, [item.sourceIPAddress ? entityLink("ip", item.sourceIPAddress) : null]),
+            el("td", { class: "hide-md" }, [isCorrelated(item) ? el("span", { class: "muted", text: plural((item.sourceIPs || []).length, "IP") }) : item.sourceIPAddress ? entityLink("ip", item.sourceIPAddress) : null]),
             el("td", {}, [el("span", { class: "score", text: fmtNum(item.globalScore) })]),
             el("td", { class: "hide-sm" }, techniqueChips(item.mitreTechniques)),
             el("td", { class: "hide-md" }, [responseCell(item)]),

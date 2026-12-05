@@ -88,7 +88,7 @@ def get_all_rows(query_execution_id):
 
 def build_aggregates(incidents):
     severity_counts = Counter(i['severity'] for i in incidents)
-    ip_counts = Counter(i['sourceipaddress'] for i in incidents if i.get('sourceipaddress'))
+    ip_counts = Counter(i['sourceipaddress'] for i in incidents if i.get('sourceipaddress') and i['sourceipaddress'] != 'MULTIPLE')
 
     technique_counts = Counter()
     for i in incidents:

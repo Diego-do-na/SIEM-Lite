@@ -167,6 +167,14 @@ function build() {
             list.push(make(ts, severity));
         }
     }
+    // One correlated incident: the same user from two addresses (IP rotation), without automated response
+    // (the response lives on the per-IP incidents). Added last so the generated data above does not change
+    const rotation = make(now - 1500, "CRITICAL", SCENARIOS.CRITICAL[0]);
+    Object.assign(rotation, {
+        userIdentity: "arn:aws:iam::" + ACCOUNT + ":user/svc-deploy", sourceIPAddress: "MULTIPLE",
+        sourceIPs: ["198.51.100.230", "203.0.113.42"], correlation: "ip-rotation", responseTaken: false, _defensive: []
+    });
+    list.push(rotation);
     list.sort((a, b) => b.timestamp - a.timestamp || SEV_ORDER[a.severity] - SEV_ORDER[b.severity]);
     gen = { rand, make };
     return list;
@@ -194,7 +202,8 @@ export function configure(m) {
 const summarize = (i) => ({
     incidentId: i.incidentId, severity: i.severity, timestamp: i.timestamp, globalScore: i.globalScore,
     sourceIPAddress: i.sourceIPAddress, userIdentity: i.userIdentity, mitreTechniques: i.mitreTechniques,
-    duration: i.duration, responseTaken: i.responseTaken, awsRegion: i.awsRegion
+    duration: i.duration, responseTaken: i.responseTaken, awsRegion: i.awsRegion,
+    ...(i.correlation ? { sourceIPs: i.sourceIPs, correlation: i.correlation } : {})
 });
 
 function detail(i) {
@@ -206,7 +215,7 @@ function detail(i) {
     const main = names.slice().sort((a, b) => i._actions[b].score - i._actions[a].score)[0];
     const failed = i._defensive.filter((d) => !d.success);
     const paragraphs = [
-        "The activity matches MITRE ATT&CK " + i.mitreTechniques.join(", ") + ". The heaviest call is " + main + " from " + user + " at " + i.sourceIPAddress + ". The score adds the weight of each action: it shows how serious the actions are, not whether the intent was malicious.",
+        "The activity matches MITRE ATT&CK " + i.mitreTechniques.join(", ") + ". The heaviest call is " + main + " from " + user + " at " + (i.correlation ? i.sourceIPs.length + " different source IPs" : i.sourceIPAddress) + ". The score adds the weight of each action: it shows how serious the actions are, not whether the intent was malicious.",
         i._defensive.length ? (failed.length ? "The automated response ran but did not finish: " + failed[0].detail + ". Manual action is needed. Confirm the state of the resource and review the credentials of " + user + "."
             : "The automated response restored the affected resource. Validate the change with the owner of " + user + " and review recent credentials before closing the incident.")
             : "No automated response applies to these actions. Review the activity with the owner of " + user + " if it is unexpected."
@@ -237,7 +246,7 @@ function analytics(report, days) {
     }
     if (report === "top-ips") {
         const by = {};
-        inRange.forEach((i) => {
+        inRange.filter((i) => i.sourceIPAddress !== "MULTIPLE").forEach((i) => {
             by[i.sourceIPAddress] = by[i.sourceIPAddress] || { ip: i.sourceIPAddress, incidents: 0, maxScore: 0 };
             by[i.sourceIPAddress].incidents++;
             by[i.sourceIPAddress].maxScore = Math.max(by[i.sourceIPAddress].maxScore, i.globalScore);

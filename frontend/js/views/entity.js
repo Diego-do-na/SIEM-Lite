@@ -3,7 +3,7 @@
 // All of it is computed from the incidents the API already returns, filtered to the entity.
 
 import * as data from "../data.js";
-import { el, icon, ICONS, sevBadge, sevClass, sevOfScore, userShort, shortDate, clock, fmtNum, fmtPct, plural, techName } from "../dom.js";
+import { el, icon, ICONS, sevBadge, sevClass, sevOfScore, userShort, ipOf, shortDate, clock, fmtNum, fmtPct, plural, techName } from "../dom.js";
 import { rankedBars, scoreTimeline } from "../charts.js";
 import { panel, incidentTable } from "./ui.js";
 import { regionMap } from "./regionmap.js";
@@ -19,7 +19,7 @@ const stamp = (t) => shortDate(new Date(Number(t) * 1000)) + " · " + clock(t) +
 function related(kind, items) {
     const map = new Map();
     items.forEach((i) => {
-        const name = kind === "ip" ? userShort(i.userIdentity) : i.sourceIPAddress;
+        const name = kind === "ip" ? userShort(i.userIdentity) : ipOf(i);
         if (!name) return;
         const row = map.get(name) || { name, count: 0, maxScore: 0 };
         row.count++;

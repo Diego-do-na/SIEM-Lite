@@ -2,7 +2,7 @@
 // severity, time, score, IP, user, techniques, duration and whether a response ran). Pure functions,
 // no DOM: the views only draw what these return.
 
-import { SEVERITIES, userShort } from "./dom.js";
+import { SEVERITIES, userShort, isCorrelated } from "./dom.js";
 import { tacticOf } from "./mitre.js";
 
 export { tacticOf };
@@ -43,7 +43,7 @@ export function summary(items) {
     const ips = new Map();
     const users = new Map();
     items.forEach((i) => {
-        count(ips, i.sourceIPAddress);
+        if (!isCorrelated(i)) count(ips, i.sourceIPAddress);
         count(users, userShort(i.userIdentity));
     });
     const act = activity(items);
@@ -81,7 +81,7 @@ export function topUsers(items, limit = 8) {
         const row = map.get(name) || { user: name, count: 0, maxScore: 0, ips: new Set() };
         row.count++;
         row.maxScore = Math.max(row.maxScore, Number(i.globalScore) || 0);
-        row.ips.add(i.sourceIPAddress);
+        if (!isCorrelated(i)) row.ips.add(i.sourceIPAddress);
         map.set(name, row);
     });
     return [...map.values()].sort((a, b) => b.count - a.count || b.maxScore - a.maxScore).slice(0, limit)
