@@ -124,7 +124,7 @@ Failure handling of the pipeline:
   a CloudWatch Embedded Metric Format line (`SIEMLite/PipelineErrors`, dimension `Function`), and one alarm per
   function fires on the first error in 5 minutes.
 - **One dead-letter queue** (`<prefix>-pipeline-dlq`, SQS-managed encryption, 14 days) collects what still fails after
-  the retries: EventBridge targets (3 retries, 1 hour), asynchronous Lambda invocations (2 retries) and the two
+  the retries: EventBridge targets (3 retries, 1 hour), asynchronous Lambda invocations (2 retries; none for detection, because a retry after a timeout could add the same score twice) and the two
   DynamoDB stream mappings (3 retries, failing batches are split to isolate the bad record). Stream failures
   store the record's position (metadata), not its content; the record is read back from the table. An alarm fires
   when the queue is not empty.

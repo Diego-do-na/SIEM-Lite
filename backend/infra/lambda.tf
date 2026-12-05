@@ -94,8 +94,7 @@ resource "aws_lambda_function" "detection" {
         log_group = aws_cloudwatch_log_group.lambda["detection"].name
     }
 
-    # Async invocation: an event that fails every retry is kept in the queue (the event_invoke_config below
-    # adds the details of the failure)
+    # Async invocation: an event that fails every attempt is kept in the queue
     dead_letter_config {
         target_arn = aws_sqs_queue.pipeline_dlq.arn
     }
@@ -136,8 +135,7 @@ resource "aws_lambda_function" "baseline_updater" {
         log_group = aws_cloudwatch_log_group.lambda["baseline_updater"].name
     }
 
-    # Async invocation: an event that fails every retry is kept in the queue (the event_invoke_config below
-    # adds the details of the failure)
+    # Async invocation: an event that fails every attempt is kept in the queue
     dead_letter_config {
         target_arn = aws_sqs_queue.pipeline_dlq.arn
     }
@@ -220,8 +218,7 @@ resource "aws_lambda_function" "weekly_summary" {
         log_group = aws_cloudwatch_log_group.lambda["weekly_summary"].name
     }
 
-    # Async invocation: an event that fails every retry is kept in the queue (the event_invoke_config below
-    # adds the details of the failure)
+    # Async invocation: an event that fails every attempt is kept in the queue
     dead_letter_config {
         target_arn = aws_sqs_queue.pipeline_dlq.arn
     }
@@ -256,8 +253,7 @@ resource "aws_lambda_function" "soar_response" {
         log_group = aws_cloudwatch_log_group.lambda["soar_response"].name
     }
 
-    # Async invocation: an event that fails every retry is kept in the queue (the event_invoke_config below
-    # adds the details of the failure)
+    # Async invocation: an event that fails every attempt is kept in the queue
     dead_letter_config {
         target_arn = aws_sqs_queue.pipeline_dlq.arn
     }
@@ -326,25 +322,27 @@ resource "aws_lambda_event_source_mapping" "incident_exporter" {
     depends_on = [aws_iam_role_policy.incident_exporter, aws_iam_role_policy.dlq_send]
 }
 
-# Async invocations (EventBridge, the detection function calling SOAR): 2 retries by Lambda, then the failed
-# event goes to the dead-letter queue with the error details
+# Async invocations (EventBridge, the detection function calling SOAR). An event that fails every attempt goes to
+# the dead-letter queue set on each function (one message per failure, with the error in its attributes).
+# Detection gets no retries: it swallows its own errors, so it only fails on a timeout or crash, possibly after
+# the tracker update, and a retry would add the same score twice
 resource "aws_lambda_function_event_invoke_config" "async" {
     for_each = {
-        detection = aws_lambda_function.detection.function_name
-        baseline_updater = aws_lambda_function.baseline_updater.function_name
-        soar_response = aws_lambda_function.soar_response.function_name
-        weekly_summary = aws_lambda_function.weekly_summary.function_name
+        detection = 0
+        baseline_updater = 2
+        soar_response = 2
+        weekly_summary = 2
     }
-    function_name = each.value
-    maximum_retry_attempts = 2
+    function_name = "${local.prefix}-${replace(each.key, "_", "-")}"
+    maximum_retry_attempts = each.value
 
-    destination_config {
-        on_failure {
-            destination = aws_sqs_queue.pipeline_dlq.arn
-        }
-    }
-
-    depends_on = [aws_iam_role_policy.dlq_send]
+    depends_on = [
+        aws_lambda_function.detection,
+        aws_lambda_function.baseline_updater,
+        aws_lambda_function.soar_response,
+        aws_lambda_function.weekly_summary,
+        aws_iam_role_policy.dlq_send
+    ]
 }
 
 resource "aws_lambda_function" "api" {
