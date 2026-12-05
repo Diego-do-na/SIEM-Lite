@@ -252,6 +252,16 @@ resource "aws_lambda_function" "compaction" {
     filename = data.archive_file.standalone["compaction"].output_path
     source_code_hash = data.archive_file.standalone["compaction"].output_base64sha256
 
+    logging_config {
+        log_format = "Text"
+        log_group = aws_cloudwatch_log_group.lambda["compaction"].name
+    }
+
+    # Scheduled (async) invocation: a run that fails every attempt is kept in the queue
+    dead_letter_config {
+        target_arn = aws_sqs_queue.pipeline_dlq.arn
+    }
+
     environment {
         variables = {
             ATHENA_DATABASE = aws_glue_catalog_database.catalog.name
@@ -263,6 +273,9 @@ resource "aws_lambda_function" "compaction" {
             WATERMARK_KEY = "compaction#watermark"
         }
     }
+
+    # The role must be allowed to send to the queue before Lambda validates the configuration
+    depends_on = [aws_iam_role_policy.dlq_send]
 }
 
 resource "aws_lambda_function" "soar_response" {

@@ -270,7 +270,7 @@ resource "aws_iam_role_policy" "soar_response" {
 locals {
     dlq_roles = toset([
         "detection", "baseline_updater", "soar_response", "weekly_summary",
-        "incident_consolidator", "incident_exporter"
+        "incident_consolidator", "incident_exporter", "compaction"
     ])
 }
 
