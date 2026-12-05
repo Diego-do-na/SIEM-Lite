@@ -6,6 +6,8 @@ from boto3.dynamodb.conditions import Key
 
 # Severities that are stored and shown. NONE exists in scoring but carries no signal for a dashboard
 SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
+# Workflow state of an incident. An item without the attribute is "open"
+STATUSES = ("open", "acknowledged", "closed")
 
 
 def _json_default(value):
@@ -32,13 +34,41 @@ def server_error(context):
     return response(500, {'error': 'internal error', 'requestId': getattr(context, 'aws_request_id', None)})
 
 
+def _claims(event):
+    return event.get('requestContext', {}).get('authorizer', {}).get('jwt', {}).get('claims', {}) or {}
+
+
 def get_groups(event):
-    # HTTP API turns the cognito:groups array into a string like "[admin viewer]"
-    claims = event.get('requestContext', {}).get('authorizer', {}).get('jwt', {}).get('claims', {})
-    raw = claims.get('cognito:groups', '')
+    # HTTP API turns the cognito:groups array into a string like "[admin viewer]"; a real list is accepted too
+    raw = _claims(event).get('cognito:groups', '')
     if isinstance(raw, list):
-        return raw
-    return [g for g in raw.strip('[]').replace(',', ' ').split() if g]
+        return [str(g) for g in raw]
+    if not isinstance(raw, str):
+        return []
+    return [g for g in raw.strip().strip('[]').replace(',', ' ').replace('"', ' ').replace("'", ' ').split() if g]
+
+
+def caller_id(event):
+    # Who is calling, for audit fields. The access token carries no e-mail, so this usually ends up as the
+    # Cognito username (an opaque id); the sub is the last resort. Bounded so a claim cannot bloat the item
+    claims = _claims(event)
+    for name in ('email', 'username', 'cognito:username', 'sub'):
+        value = claims.get(name)
+        if isinstance(value, str) and value.strip():
+            return value.strip()[:128]
+    return None
+
+
+def parse_incident_key(path_params):
+    # The key of one incident from the route /incidents/{severity}/{timestamp}. Raises ValueError (400)
+    severity = (path_params.get('severity') or '').upper()
+    if severity not in SEVERITIES:
+        raise ValueError(f"'severity' must be one of {', '.join(SEVERITIES)}")
+    try:
+        timestamp = int(path_params.get('timestamp', ''))
+    except ValueError:
+        raise ValueError("'timestamp' must be an integer")
+    return severity, timestamp
 
 
 def int_param(params, name, default, minimum, maximum):
