@@ -53,12 +53,12 @@ WEIGHTS = {"StopLogging": 400, "DeleteTrail": 400, "DisableKey": 400, "DeleteSec
 SOURCES = {"StopLogging": "cloudtrail.amazonaws.com", "DeleteTrail": "cloudtrail.amazonaws.com", "DisableKey": "kms.amazonaws.com",
            "AccessDenied": "s3.amazonaws.com"}
 
-def incident(severity, age, ip, user, techniques, actions, response, region):
+def incident(severity, age, ip, user, techniques, actions, response, region, source_ips=None):
     # Same shape the detector writes: each action keeps its count, score, region and event source.
     # The score is the sum of the weights, so it always matches the severity thresholds
     ts = now - age
     scores = {a: WEIGHTS[a] * n for a, n in actions.items()}
-    return {
+    item = {
         "severity": severity, "timestamp": ts, "incidentId": str(uuid.uuid4()),
         "userIdentity": user, "sourceIPAddress": ip, "globalScore": sum(scores.values()),
         "firstSeen": ts - 600, "lastSeen": ts, "duration": 600,
@@ -69,6 +69,10 @@ def incident(severity, age, ip, user, techniques, actions, response, region):
         "actionScores": scores,
         "insights": MARK,
     }
+    if source_ips:
+        # Correlated incident (same user from several IPs): the consolidator writes it from the aggregate item
+        item.update({"sourceIPAddress": "MULTIPLE", "sourceIPs": sorted(source_ips), "correlation": "ip-rotation", "defensiveActions": []})
+    return item
 
 USER = "arn:aws:iam::123456789012:user/test-user"
 # Only techniques SIEM Lite really emits: T1562.008 (logs), T1562.007 (firewall), T1485 (keys), T1110 (denied calls)
@@ -79,6 +83,7 @@ items = [
     incident("MEDIUM",   1 * DAY + HOUR, "198.51.100.9", USER, ["T1562.007"],          {"DeleteSecurityGroup": 1},             False, "eu-west-1"),
     incident("MEDIUM",   2 * DAY,        "192.0.2.44",   USER, ["T1562.007"],          {"AuthorizeSecurityGroupIngress": 1},   False, "ap-southeast-1"),
     incident("LOW",      3 * DAY,        "192.0.2.44",   USER, ["T1562.007"],          {"RevokeSecurityGroupIngress": 1},      False, "ap-southeast-1"),
+    incident("CRITICAL", 20 * 60,        "MULTIPLE",     USER, ["T1562.008", "T1485"], {"StopLogging": 1, "DisableKey": 1},    False, "us-east-1", ["203.0.113.7", "198.51.100.9"]),
     incident("LOW",      5 * DAY,        "203.0.113.7",  USER, ["T1110"],              {"AccessDenied": 2},                    False, "us-east-1"),
 ]
 
