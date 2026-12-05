@@ -211,10 +211,10 @@ flowchart TD
 
 ## API and dashboard
 
-A read-only HTTP API exposes the incident store to a static dashboard.
+An HTTP API exposes the incident store to a static dashboard. It is read-only except for one admin-only write: changing the status of an incident.
 
 - **Authentication:** Amazon Cognito user pool with hosted login (Authorization Code + PKCE), `admin` and `viewer` groups, admin-create-only (no self sign-up). API Gateway validates the JWT before any code runs.
-- **Endpoints:** `GET /incidents` (filters, keyset pagination across severities, includes the AWS region of each incident), `GET /incidents/{severity}/{timestamp}`, `GET /stats` (counts and trend), `GET /analytics/{report}` (fixed Athena reports: top IPs, MITRE techniques, severity trend, score distribution; `days` limited to 7/30/90), `GET /health`. Full reference in [docs/api.md](docs/api.md).
+- **Endpoints:** `GET /incidents` (filters, keyset pagination across severities, includes the AWS region of each incident), `GET /incidents/{severity}/{timestamp}`, `GET /stats` (counts and trend), `GET /analytics/{report}` (fixed Athena reports: top IPs, MITRE techniques, severity trend, score distribution; `days` limited to 7/30/90), `GET /health`, and `POST /incidents/{severity}/{timestamp}/status` (open, acknowledged or closed, with an optional note; `admin` group only, with an audit trail kept in the incident). `GET /incidents` also takes a `status` filter. Full reference in [docs/api.md](docs/api.md).
 - **Two separate defenses:** token validation (who may call) and input validation (what they may ask: allow-listed parameters, bounded sizes, no free-form SQL).
 - **Abuse and cost control:** stage throttling (10 req/s, burst 20), CORS limited to the dashboard origins, and a **cache keyed by data version** (the timestamp of the last incident), so repeated dashboard loads never re-run Athena unless there is new data. Timed-out Athena queries are explicitly stopped.
 - **Dashboard:** vanilla JS single-page app (no build step, no dependencies) in `frontend/`. `terraform apply` publishes it to a private S3 bucket behind CloudFront (Origin Access Control and security headers) and generates its `config.js` from the other resources. Tokens live in `sessionStorage` and all untrusted text is rendered with `textContent`. See [frontend/README.md](frontend/README.md) and [Using the dashboard](#using-the-dashboard).
@@ -407,14 +407,14 @@ cd backend/infra
 SMOKE_EMAIL=<alert_email> SMOKE_PASSWORD='<permanent password>' ../../scripts/smoke-test.sh
 ```
 
-It checks that `/health` is public, that every other route returns 401 without a token, that the endpoints work with one, and that bad input is rejected with 400.
+It checks that `/health` is public, that every other route (including the status POST) returns 401 without a token, that the endpoints work with one, and that bad input is rejected with 400. It never changes an incident: the status POST is only called with a path that does not exist, so a smoke user in the `admin` group gets 404 and any other user gets 403.
 
 ## Using the dashboard
 
 | Page | What you find |
 |---|---|
 | **Overview** | Incident counts by severity compared with the previous period, incidents over time, top MITRE ATT&CK techniques and the latest incidents. |
-| **Incidents** | The full list with filters (severity, date range, IP, user, technique) and pagination. Open one to see the risk score, the facts, how each action added to the score, what SOAR did, the MITRE techniques, a timeline and the Bedrock narrative. |
+| **Incidents** | The full list with filters (severity, status, date range, IP, user, technique) and pagination. Open one to see its status and history, the risk score, the facts, how each action added to the score, what SOAR did, the MITRE techniques, a timeline and the Bedrock narrative. Admins can acknowledge, close or reopen it, with a note. |
 | **Entities** | Every source IP and IAM user with its incidents, highest score and mitigation rate, plus a map of the AWS regions where calls were made. Each IP and user has its own page. |
 | **Analytics** | Reports computed in Athena (top IPs, techniques, severity trend, score distribution), statistics from the incidents, and the ATT&CK coverage matrix with the tactics that have no rule listed as gaps. |
 | **Response** | A preview of a future "protected resources" view. The backend for it is not built yet. |
@@ -450,11 +450,11 @@ Cost is pay-per-use and idles near zero: on-demand DynamoDB, Lambda, HTTP API, C
 
 ## Security model
 
-- **Authentication and authorization:** Cognito hosted login with Authorization Code + PKCE, admin-created users only, `admin` and `viewer` groups, JWT validated by API Gateway before any code runs. The API is read-only.
+- **Authentication and authorization:** Cognito hosted login with Authorization Code + PKCE, admin-created users only, `admin` and `viewer` groups, JWT validated by API Gateway before any code runs. The API is read-only except for the incident status change, which is admin-only: the Lambda checks the `admin` group in the validated claims, accepts only `status` and `note`, and writes four attributes of the incident with a condition that it exists. Each change is appended to `statusHistory` inside the incident (status, time, who, note). That trail is an operational record, not tamper-proof evidence (see [docs/security.md](docs/security.md)).
 - **Input handling:** allow-listed query parameters, bounded sizes, a forged pagination cursor is rejected, and Athena only runs fixed, parameterized reports with a mandatory date predicate.
 - **Dashboard hosting:** the S3 bucket is private and only reachable through CloudFront (Origin Access Control); TLS is required; responses carry a strict Content-Security-Policy, HSTS, `nosniff`, `X-Frame-Options: DENY`, `no-referrer` and a restrictive Permissions-Policy. The page loads no third-party scripts, styles or fonts.
 - **Browser side:** tokens in `sessionStorage`, all untrusted text rendered with `textContent`, automatic logout after 30 minutes of inactivity.
-- **Least privilege:** one IAM role per Lambda, scoped to the tables, buckets and actions it needs.
+- **Least privilege:** one IAM role per Lambda, scoped to the tables, buckets and actions it needs (the only function that writes incidents can run `UpdateItem` and nothing else).
 - **Multi-factor authentication:** optional (`cognito_mfa`), authenticator app (TOTP) only. Off by default; `"ON"` is recommended for any shared deployment.
 - **Failure visibility:** the pipeline handlers swallow errors on purpose, so each one also emits a `SIEMLite/PipelineErrors` metric with an alarm. Events that fail every retry (EventBridge, async Lambda, DynamoDB streams) land in a dead-letter queue that has its own alarm.
 - **Data:** encrypted at rest with AWS-managed keys; Bedrock receives incident facts and aggregates, never raw logs.
@@ -467,7 +467,7 @@ The threat model, the accepted Checkov exceptions and the known gaps are in [doc
 | What | How |
 |---|---|
 | Infrastructure | `terraform validate` and Checkov on every pull request; both are required checks on `main`. |
-| API logic | Exercised locally against mocked DynamoDB: pagination with ties across severities, every filter, invalid input, detail lookup, cache behavior, error responses without internals. |
+| API logic | Exercised locally against mocked DynamoDB: pagination with ties across severities, every filter, invalid input, detail lookup, cache behavior, error responses without internals. The status endpoint has pytest tests in `backend/tests/` (moto): admin and viewer, group claim formats, validation, 404. |
 | Real AWS | `scripts/smoke-test.sh` (auth, status codes, input validation) and `scripts/seed-incidents.sh` (the whole pipeline with synthetic incidents). |
 | Detection and response on real events | Run on 25 Oct 2026 in `us-west-2` with real CloudTrail and Config events. |
 
@@ -496,7 +496,7 @@ The test that exposed a real bug (the detector crashed on denied calls whose `re
 | Incremental ETL instead of a weekly Glue batch | The first design batched raw data into Parquet weekly. Replaced by writing one small JSON line per incident at insert time: no job to schedule or fail, data queryable immediately, and at this volume Parquet gives no benefit. Once a day is over, a daily Lambda compacts it into Parquet and a watermark tells readers which table holds which days (JSON stays as the landing format and fallback). The gain at current volume is small and measurable with a script. |
 | One date partition with projection, and a mandatory `day` predicate | Year/month/day projection over several years created thousands of candidate partitions and made queries on seven files take 14 to 100 seconds; a single projected date partition brought them to about a second. Partition pruning has to be a rule, not a habit. |
 | Cache keyed by data version, not only by time | Dashboards re-query constantly; the version (last incident timestamp) invalidates exactly when data changes. A 60 s floor and per-endpoint max age bound staleness and cost. |
-| HTTP API + Cognito JWT authorizer, read-only | Lowest cost and least surface: no writes through the API in 1.0, authentication enforced before the Lambda runs. |
+| HTTP API + Cognito JWT authorizer, one admin-only write | Lowest cost and least surface: the API only reads, except the incident status change, which is admin-only, uses its own Lambda with `UpdateItem` only and keeps an audit trail. Authentication is enforced before the Lambda runs. |
 | Dashboard on private S3 + CloudFront with Origin Access Control | The bucket is never public and the security headers are set at the edge. The content security policy allows any API Gateway of the same region in `connect-src` to avoid a circular dependency with the API's CORS settings; the real protection is the JWT. A custom API domain would remove the wildcard. |
 | Caching: `no-cache` with ETags on every object | CloudFront and browsers revalidate on each load, so a deploy is visible immediately without invalidations, and 304 responses keep it cheap. |
 | Alarms on a separate SNS topic | CloudWatch cannot publish to a topic encrypted with the AWS-managed `alias/aws/sns` key; a customer-managed key is planned for 1.1. |
@@ -537,8 +537,9 @@ backend/
   functions/
     pipeline/    detection, baseline_updater, soar_response,
                  incident_consolidator, incident_exporter, weekly_summary, compaction
-    api/         incidents, stats, analytics, health
+    api/         incidents, stats, analytics, health, actions
   shared/        scoring, MITRE map, behavior baseline, API utilities
+  tests/         pytest + moto tests of the API handlers
   infra/         Terraform (one file per resource type) + .checkov.yaml
   tests/         pytest unit tests (range builder, compaction watermark)
 frontend/        static dashboard (published by Terraform; config.example.js for local use)
@@ -552,7 +553,7 @@ docs/            architecture, api, security, deployment, testing, decisions, ro
 | Doc | Contents |
 |---|---|
 | [architecture](docs/architecture.md) | Components, data flow, guard rails |
-| [api](docs/api.md) | Endpoints, parameters, errors |
+| [api](docs/api.md) | Endpoints (including the admin-only status change), parameters, errors |
 | [security](docs/security.md) | Query-path threat model, authentication, frontend hosting, known gaps |
 | [deployment](docs/deployment.md) | Variables, deploy, first login, verify, tear down, CI |
 | [testing](docs/testing.md) | CI, local Lambda tests, checks and detection tests against real AWS |
@@ -564,7 +565,7 @@ docs/            architecture, api, security, deployment, testing, decisions, ro
 
 **1.0 (deployed and validated):** the stack runs on real AWS (us-west-2), the dashboard is served from a private S3 bucket through CloudFront, and the detection and response paths were tested with real CloudTrail and Config events (StopLogging, DeleteTrail and denied calls; see [Testing](#testing)).
 
-**1.1 (hardening and depth):** WAF, customer-managed KMS keys and S3 access logs, an admin-only `POST /actions` (acknowledge/close, manual SOAR re-run) with audit trail, Athena-backed search, and the detection improvements below.
+**1.1 (hardening and depth):** WAF, customer-managed KMS keys and S3 access logs, a manual SOAR re-run, Athena-backed search, and the detection improvements below.
 
 **Detection improvements (1.1 / 1.2):**
 
@@ -577,7 +578,9 @@ docs/            architecture, api, security, deployment, testing, decisions, ro
 - **ML-based anomaly detection**, evaluated only once real account activity exists to train and validate against.
 - **PDF weekly reports** from a LaTeX template compiled in a container-image Lambda.
 
-**1.2:** to be defined after 1.1 (multi-account ingestion, more notification channels, tunable rules from the UI).
+**1.2 (done, to be validated on AWS):** incident status workflow (acknowledge, close, reopen), admin only, with an audit trail in the incident. Status is operational, so the analytics export is unchanged.
+
+**Later:** multi-account ingestion, more notification channels, tunable rules from the UI.
 
 ## References
 

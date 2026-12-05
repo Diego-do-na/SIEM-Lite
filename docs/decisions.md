@@ -81,7 +81,7 @@ safe". Neither replaces the other.
 
 ## 8. One Lambda per resource group, not one monolith
 
-`incidents`, `stats`, `analytics`, `health` have different permissions, timeouts (3–29 s) and
+`incidents`, `stats`, `analytics`, `health` and `actions` have different permissions, timeouts (3–29 s) and
 dependencies. Separate roles keep least privilege real (the `incidents` function cannot touch Athena or the
 cache). Shared helpers live in `backend/shared`, packaged with each function.
 
@@ -232,7 +232,29 @@ authorization is still flagged by `CKV_AWS_309` instead of being hidden by a bla
 - **Trade-offs.** The alert email can come from points that no single event caused (the message lists the rules
   that fired). The rule list is small and fixed; a user-tunable set is a 1.2 product item.
 
-## 19. Alternatives left for later
+## 19. The incident status lives on the incident item, not in a separate table
 
-WAF, CMKs, atomic counters, admin actions (`POST /actions`, admin group only). See
+- **Problem.** Analysts need to mark an incident as acknowledged or closed, and to see who did it and when.
+- **Decision.** Four attributes on the existing `incident_reports` item: `status`, `statusUpdatedAt`,
+  `statusUpdatedBy` and a `statusHistory` list that is appended with `list_append`. An item without `status`
+  is open, so no migration is needed. No new table, no new index.
+- **Why.** The history is read together with the incident (one `GetItem`), the list reads `status` from the
+  same row, and the update is a single atomic call with `attribute_exists(incidentId)`, so the state and its
+  trail cannot disagree. A second table would need a second read per incident, a join in the list and a
+  transaction to keep both in step, for an audit trail of a few short entries per incident. It also adds no
+  recurring cost.
+- **Trade-offs.** The history grows inside the item (400 KB limit; fine for human-speed changes). The
+  consolidator writes each incident once with `put_item` and never rewrites it, so it cannot overwrite a
+  status. Filtering the list by `status` is a `FilterExpression`, like the other filters. If status-based
+  queues ever need to be fast, a sparse index on `status` is the next step.
+- **Not changed.** The Athena export keeps its schema: status is operational, not analytical, and the exporter
+  only reacts to `INSERT` stream records, so a status update (a `MODIFY`) is ignored. The API cache is keyed by
+  the newest incident timestamp and holds counts by severity and Athena reports, none of which depend on the
+  status, so a status change needs no cache invalidation.
+- **Separate function.** The writer is its own Lambda (`api_actions`) with `UpdateItem` only, so the read
+  functions stay read-only and a bug in the reads cannot write.
+
+## 20. Alternatives left for later
+
+WAF, CMKs, atomic counters, a manual SOAR re-run from the dashboard. See
 [roadmap.md](roadmap.md).

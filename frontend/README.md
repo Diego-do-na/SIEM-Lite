@@ -25,6 +25,8 @@ The demo incidents follow the real rules (actions, weights, techniques and autom
 | `?mock=empty` | No incidents (empty states) |
 | `?mock=error` | The MITRE report fails (per-card error and Retry) |
 
+The demo session is an admin, so the status buttons on the incident page work; the change is kept in memory only and is lost on reload. Some demo incidents start acknowledged or closed.
+
 ## Sections
 
 | Route | Data | State |

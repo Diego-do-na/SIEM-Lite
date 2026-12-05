@@ -1,7 +1,7 @@
 # Architecture
 
-SIEM Lite is a serverless pipeline: detection and response on the operational path, analytics and a
-read-only API/dashboard on the query path. Everything is defined in Terraform (`backend/infra`), one `.tf`
+SIEM Lite is a serverless pipeline: detection and response on the operational path, analytics and an
+API/dashboard on the query path (read-only, except the admin-only incident status change). Everything is defined in Terraform (`backend/infra`), one `.tf`
 file per service.
 
 ## Overview
@@ -138,7 +138,7 @@ Parquet, so run backfills when nobody is looking at the dashboard.
 |---|---|
 | Cognito user pool | Users, groups (`admin`, `viewer`), hosted login, Authorization Code + PKCE |
 | API Gateway HTTP API | Routing, CORS, JWT validation, throttling, access logs |
-| 4 Lambdas (`backend/functions/api/*`) | `incidents`, `stats`, `analytics`, `health`; shared helpers in `backend/shared/api_utils.py` |
+| 5 Lambdas (`backend/functions/api/*`) | `incidents`, `stats`, `analytics`, `health`, and `actions` (the only writer: incident status, admin group); shared helpers in `backend/shared/api_utils.py` |
 | `api_cache` (DynamoDB, TTL) | Cache keyed by report, validated by the version of the data |
 | Athena workgroup | Analytics SQL, `bytes_scanned_cutoff_per_query` = 1 GiB |
 | `frontend/` | Static SPA (vanilla JS, no build step) |
@@ -163,7 +163,7 @@ steady-state cost of polling is four one-item reads.
 backend/
   functions/
     pipeline/      detection, baseline_updater, soar_response, consolidator, incident_exporter, weekly_summary, compaction
-    api/           incidents, stats, analytics, health
+    api/           incidents, stats, analytics, health, actions
   shared/          api_utils.py (responses, cursor, cache rule, counts), incident_query.py (JSON/Parquet union by watermark)
   infra/           one .tf per service (api, athena, cognito, dynamodb, glue, iam, lambda, s3, sns, ...)
 frontend/          static dashboard

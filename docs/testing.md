@@ -10,11 +10,11 @@ deliberately failing PR).
 
 ## Lambda logic (local, moto)
 
-Unit tests in `backend/tests/` (pytest, moto, no AWS account needed):
+Unit tests in `backend/tests/` (pytest, moto, no AWS account needed, fake credentials):
 
 ```bash
 pip install pytest moto boto3
-cd backend/tests && python -m pytest -q
+cd backend && python -m pytest tests
 ```
 
 They cover the detection Lambda (per-IP and aggregate scores, `sourceIPs`, same increment on both items, Rule 3
@@ -24,9 +24,13 @@ same snapshot adds nothing, no bonus on per-IP items, bonuses never call SOAR) a
 item with one IP and no bonus is skipped, with two IPs it writes a `MULTIPLE` incident, with one IP and bonuses a
 `sequence` incident; Bedrock is replaced by a stub). They are not run in CI yet.
 
-The API functions were exercised earlier against moto-mocked DynamoDB, covering:
+`test_api_actions.py` covers the status endpoint: an admin changes the status and the history grows; a viewer
+gets 403 and nothing is written; groups claim as a list and as strings (`[admin viewer]`, `admin,viewer`,
+quoted); `superadmin` does not match; bad status, unknown field, bad note and bad body give 400; a missing
+incident gives 404 and creates nothing; the detail and list return `status` (default `open`) and the `status`
+filter works.
 
-The API functions were exercised against moto-mocked DynamoDB, covering:
+Earlier, the API functions were also exercised by hand against moto, covering:
 
 - keyset pagination over 30 incidents in 5 pages, including ties on the same second across severities
 - severity, date range, `ip`, `user`, `technique` filters and invalid input (400)
@@ -66,7 +70,21 @@ Checklist:
       time for both tables in your notes (do not expect a large gain at seed volume).
    6. Invoke the weekly summary Lambda and check the report still arrives, as plain text.
    7. Trigger the schedule manually (invoke `<prefix>-compaction` with `{}`) and check the alarm stays quiet.
-8. `terraform destroy` (the `processed` bucket is not force-destroyed: empty `parquet/` and `incidents/` first).
+8. Incident status (1.2, to be validated on AWS; the handler logic is covered by the moto tests above):
+   - As admin, open an incident in the dashboard, press Acknowledge with a note, then Close, then Reopen. The
+     badge and the history update after each press; reload the page and they are still there. In the
+     Incidents list the Status column shows it, and the Status filter finds it.
+   - Sign in as a user in the `viewer` group: the incident page shows the status and the history but no
+     buttons.
+   - From the command line, with the viewer's access token:
+     `curl -i -X POST "$API/incidents/HIGH/<timestamp>/status" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"status":"closed"}'`
+     returns 403. With no token it returns 401. With the admin's token and `{"status":"closed","severity":"LOW"}`
+     it returns 400, and with a timestamp that does not exist it returns 404.
+   - In the DynamoDB console, check that the item has `status`, `statusUpdatedAt`, `statusUpdatedBy` and
+     `statusHistory`, and that its other attributes did not change. Check in the browser's network tab that the
+     preflight (`OPTIONS`) of the POST succeeds.
+   - Check that the Athena reports are unaffected: the exporter ignores the `MODIFY` stream record.
+9. `terraform destroy` (the `processed` bucket is not force-destroyed: empty `parquet/` and `incidents/` first).
 
 ### IP rotation and alert dedupe (to be validated on AWS)
 
