@@ -5,7 +5,7 @@ import uuid
 import boto3
 from boto3.dynamodb.types import TypeDeserializer
 
-from shared import scoring, mitre
+from shared import scoring, mitre, metrics
 
 deserializer = TypeDeserializer()
 dynamodb = boto3.resource('dynamodb')
@@ -126,3 +126,4 @@ def lambda_handler(event, context):
 
         except Exception as e:
             logger.error(f"Error processing record: {str(e)}")
+            metrics.emit_error("incident_consolidator")
