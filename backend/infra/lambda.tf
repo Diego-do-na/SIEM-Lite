@@ -89,6 +89,11 @@ resource "aws_lambda_function" "detection" {
     filename = data.archive_file.with_shared["detection"].output_path
     source_code_hash = data.archive_file.with_shared["detection"].output_base64sha256
 
+    logging_config {
+        log_format = "Text"
+        log_group = aws_cloudwatch_log_group.lambda["detection"].name
+    }
+
     # Async invocation: an event that fails every retry is kept in the queue (the event_invoke_config below
     # adds the details of the failure)
     dead_letter_config {
@@ -126,6 +131,11 @@ resource "aws_lambda_function" "baseline_updater" {
     filename = data.archive_file.with_shared["baseline_updater"].output_path
     source_code_hash = data.archive_file.with_shared["baseline_updater"].output_base64sha256
 
+    logging_config {
+        log_format = "Text"
+        log_group = aws_cloudwatch_log_group.lambda["baseline_updater"].name
+    }
+
     # Async invocation: an event that fails every retry is kept in the queue (the event_invoke_config below
     # adds the details of the failure)
     dead_letter_config {
@@ -158,6 +168,11 @@ resource "aws_lambda_function" "incident_consolidator" {
     filename = data.archive_file.with_shared["incident_consolidator"].output_path
     source_code_hash = data.archive_file.with_shared["incident_consolidator"].output_base64sha256
 
+    logging_config {
+        log_format = "Text"
+        log_group = aws_cloudwatch_log_group.lambda["incident_consolidator"].name
+    }
+
     environment {
         variables = {
             INCIDENT_TABLE_NAME = aws_dynamodb_table.incident_reports.arn
@@ -177,6 +192,11 @@ resource "aws_lambda_function" "incident_exporter" {
     filename = data.archive_file.standalone["incident_exporter"].output_path
     source_code_hash = data.archive_file.standalone["incident_exporter"].output_base64sha256
 
+    logging_config {
+        log_format = "Text"
+        log_group = aws_cloudwatch_log_group.lambda["incident_exporter"].name
+    }
+
     environment {
         variables = {
             RAW_BUCKET_NAME = aws_s3_bucket.raw.bucket
@@ -194,6 +214,11 @@ resource "aws_lambda_function" "weekly_summary" {
     memory_size = 128
     filename = data.archive_file.standalone["weekly_summary"].output_path
     source_code_hash = data.archive_file.standalone["weekly_summary"].output_base64sha256
+
+    logging_config {
+        log_format = "Text"
+        log_group = aws_cloudwatch_log_group.lambda["weekly_summary"].name
+    }
 
     # Async invocation: an event that fails every retry is kept in the queue (the event_invoke_config below
     # adds the details of the failure)
@@ -225,6 +250,11 @@ resource "aws_lambda_function" "soar_response" {
     memory_size = 128
     filename = data.archive_file.standalone["soar_response"].output_path
     source_code_hash = data.archive_file.standalone["soar_response"].output_base64sha256
+
+    logging_config {
+        log_format = "Text"
+        log_group = aws_cloudwatch_log_group.lambda["soar_response"].name
+    }
 
     # Async invocation: an event that fails every retry is kept in the queue (the event_invoke_config below
     # adds the details of the failure)
@@ -328,6 +358,11 @@ resource "aws_lambda_function" "api" {
     memory_size = 128
     filename = data.archive_file.api[each.key].output_path
     source_code_hash = data.archive_file.api[each.key].output_base64sha256
+
+    logging_config {
+        log_format = "Text"
+        log_group = aws_cloudwatch_log_group.lambda["api-${each.key}"].name
+    }
 
     dynamic "environment" {
         for_each = length(local.api_function_env[each.key]) > 0 ? [1] : []
