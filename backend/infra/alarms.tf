@@ -67,3 +67,24 @@ resource "aws_cloudwatch_metric_alarm" "api_lambda_errors" {
     treat_missing_data = "notBreaching"
     alarm_actions = [aws_sns_topic.ops.arn]
 }
+
+# The pipeline handlers catch their own errors (a retry would double-count scores), so the built-in
+# Lambda Errors metric never fires for them. They print a PipelineErrors metric instead
+# (CloudWatch Embedded Metric Format, see backend/shared/metrics.py)
+resource "aws_cloudwatch_metric_alarm" "pipeline_errors" {
+    for_each = toset(["detection", "baseline_updater", "incident_consolidator", "incident_exporter", "soar_response"])
+    alarm_name = "${local.prefix}-${replace(each.key, "_", "-")}-pipeline-errors"
+    alarm_description = "The ${each.key} function caught an error and kept going"
+    namespace = "SIEMLite"
+    metric_name = "PipelineErrors"
+    dimensions = {
+        Function = each.key
+    }
+    statistic = "Sum"
+    period = 300
+    evaluation_periods = 1
+    threshold = 1
+    comparison_operator = "GreaterThanOrEqualToThreshold"
+    treat_missing_data = "notBreaching"
+    alarm_actions = [aws_sns_topic.ops.arn]
+}
