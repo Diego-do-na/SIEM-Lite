@@ -175,3 +175,13 @@ export const ACTIONS = {
 export const techniqueName = (id) => (TECHNIQUES[id] ? TECHNIQUES[id].name : "");
 export const tacticOf = (id) => (TECHNIQUES[id] ? TECHNIQUES[id].tactic : "Other");
 export const actionInfo = (name) => ACTIONS[name] || { weight: 40, technique: "T1110", what: "An API call that was denied or not recognised by the rules.", soar: null };
+
+// The sequence rules and diversity tiers of backend/shared/correlation.py: what each one detected and its bonus
+export const SEQUENCES = {
+    "sg-open-ingress": { name: "Security group created, then opened", bonus: 200, what: "A security group was created and then opened with an ingress rule (possible exposure of a host)." },
+    "defense-evasion-chain": { name: "Defense evasion chain", bonus: 200, what: "Several ways to blind CloudTrail were used together with key disabling or deletion." },
+    "recon-then-change": { name: "Probing, then a change", bonus: 150, what: "Repeated denied calls (probing for permissions) were followed by a configuration change." },
+    "diversity-3": { name: "Varied activity (3 actions)", bonus: 60, what: "Three different kinds of action in one window: broad activity, not one repeated call." },
+    "diversity-5": { name: "Varied activity (5 actions)", bonus: 100, what: "Five different kinds of action in one window." }
+};
+export const sequenceInfo = (id) => SEQUENCES[id] || { name: id, bonus: 0, what: "A correlation rule matched on the activity of the window." };

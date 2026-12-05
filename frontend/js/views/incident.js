@@ -5,7 +5,7 @@
 import * as data from "../data.js";
 import { el, svg, icon, ICONS, sevBadge, sevClass, sevOfScore, SEVERITIES, techName, userShort, accountOf, shortDate, clock, fmtDuration, fmtNum, countUp, plural, isCorrelated } from "../dom.js";
 import { entityLink } from "../links.js";
-import { actionInfo, tacticOf } from "../mitre.js";
+import { actionInfo, tacticOf, sequenceInfo } from "../mitre.js";
 import { techChip } from "./ui.js";
 
 // The ring is full at this score. Scores above it keep the ring full; the number is never capped
@@ -62,11 +62,19 @@ function actionRows(item) {
     for (const group of [item.actionCounts || {}, item.configChanges || {}]) {
         Object.entries(group).forEach(([name, d]) => {
             const count = d && d.count !== undefined ? Number(d.count) : 1;
-            const score = d && d.score !== undefined ? Number(d.score) : actionInfo(name).weight * count;
+            // Security-group events are only recorded: the stored breakdown says they add no score
+            const stored = item.actionScores;
+            const score = d && d.score !== undefined ? Number(d.score) : stored ? Number(stored[name] || 0) : actionInfo(name).weight * count;
             rows.push({ name, count, score, region: d && d.awsRegion, source: d && d.eventSource });
         });
     }
     return rows.sort((a, b) => b.score - a.score);
+}
+
+// Bonuses of the correlation rules (sequence rules and diversity tiers), one line each in the score breakdown
+function bonusRows(item) {
+    return Object.entries(item.bonuses || {}).map(([id, points]) => ({ id, name: sequenceInfo(id).name, what: sequenceInfo(id).what, score: Number(points) }))
+        .sort((a, b) => b.score - a.score);
 }
 
 function copyButton(text, label) {
@@ -111,6 +119,7 @@ function hero(item, rows, ok, failed) {
                 ["When", shortDate(new Date(Number(item.timestamp) * 1000)) + " · " + clock(item.timestamp) + " UTC"]
             ].filter(([, v]) => v).map(([k, v]) => el("div", {}, [el("dt", { text: k }), el("dd", { text: String(v) })]))),
             correlatedNote(item),
+            sequenceNote(item),
             el("div", { class: "inc-chips" }, (item.mitreTechniques || []).map((t) => techChip(t, { showName: true })))
         ])
     ]);
@@ -121,6 +130,14 @@ function correlatedNote(item) {
     if (item.correlation !== "ip-rotation") return null;
     const n = (item.sourceIPs || []).length;
     return el("p", { class: "inc-corr", text: "Correlated: same user from " + n + " IPs" });
+}
+
+// A sequence rule matched: the note names it (the points are in the score breakdown)
+function sequenceNote(item) {
+    const ids = (item.firedSequences || []).filter((id) => !id.startsWith("diversity-"));
+    if (item.correlation !== "sequence" && !ids.length) return null;
+    const names = (ids.length ? ids : item.firedSequences || []).map((id) => sequenceInfo(id).name);
+    return el("p", { class: "inc-corr", text: "Sequence detected: " + names.join(", ") });
 }
 
 function sourceIps(item) {
@@ -145,8 +162,9 @@ function happened(item, rows) {
 }
 
 function breakdown(item, rows) {
-    const sum = rows.reduce((n, r) => n + r.score, 0);
-    const top = Math.max(1, ...rows.map((r) => r.score));
+    const bonuses = bonusRows(item);
+    const sum = rows.reduce((n, r) => n + r.score, 0) + bonuses.reduce((n, r) => n + r.score, 0);
+    const top = Math.max(1, ...rows.map((r) => r.score), ...bonuses.map((r) => r.score));
     const list = el("ol", { class: "inc-actions" }, rows.map((r, index) => {
         const info = actionInfo(r.name);
         return el("li", { vars: { "--i": String(index) } }, [
@@ -158,10 +176,19 @@ function breakdown(item, rows) {
             el("p", { class: "inc-action-what", text: info.what }),
             el("div", { class: "bar-track" }, [el("div", { class: "bar-fill", vars: { "--w": Math.max(2, (r.score / top) * 100) + "%", "--bar": "var(--sev-" + sevClass(item.severity) + ")", "--i": String(index) } })]),
             el("p", { class: "inc-action-meta", text: [
-                plural(r.count, "call") + " × " + info.weight + " points", r.region, r.source
+                r.score ? plural(r.count, "call") + " × " + info.weight + " points" : plural(r.count, "call") + " · recorded, no score of its own", r.region, r.source
             ].filter(Boolean).join(" · ") })
         ]);
-    }));
+    }).concat(bonuses.map((b, index) => el("li", { class: "inc-bonus", vars: { "--i": String(rows.length + index) } }, [
+        el("div", { class: "inc-action-head" }, [
+            el("b", { text: b.name }),
+            el("span", { class: "pill", title: "Bonus of a correlation rule on the whole window", text: b.id.startsWith("diversity-") ? "Diversity bonus" : "Sequence bonus" }),
+            el("span", { class: "inc-points", text: "+" + fmtNum(b.score) })
+        ]),
+        el("p", { class: "inc-action-what", text: b.what }),
+        el("div", { class: "bar-track" }, [el("div", { class: "bar-fill", vars: { "--w": Math.max(2, (b.score / top) * 100) + "%", "--bar": "var(--sev-" + sevClass(item.severity) + ")", "--i": String(rows.length + index) } })]),
+        el("p", { class: "inc-action-meta", text: "Added once per window, computed over every source IP of the user" })
+    ]))));
     const foot = el("p", { class: "inc-formula" }, [
         el("span", { text: "Sum of actions" }), el("b", { text: fmtNum(sum) }),
         el("span", { class: "muted", text: sum === Number(item.globalScore) ? "= risk score" : "Risk score " + fmtNum(item.globalScore) + " (the behavior baseline can scale it)" })
