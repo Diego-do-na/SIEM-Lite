@@ -1,4 +1,5 @@
 from shared.scoring import ACTION_WEIGHTS, CRITICAL_CONFIG_EVENTS
+from shared import correlation
 
 MITRE_MAP = {
     'StopLogging': 'T1562.008',
@@ -33,6 +34,9 @@ def get_mitre_techniques(item):
         if technique:
             techniques.add(technique)
 
+    # A fired sequence rule adds the techniques of the chain it detected
+    techniques.update(correlation.techniques_for(item.get('firedSequences')))
+
     return sorted(techniques)
 
 
@@ -61,5 +65,9 @@ def get_action_score_breakdown(item):
                 count = int(details.get('count', 0))
                 weight = ACTION_WEIGHTS.get(action_name, 0)
                 breakdown[action_name] = weight * count
+
+    # Bonuses are their own lines, so the lines still add up to the score
+    for rule_id, bonus in (item.get('bonuses') or {}).items():
+        breakdown[correlation.bonus_label(rule_id)] = int(bonus)
 
     return breakdown
