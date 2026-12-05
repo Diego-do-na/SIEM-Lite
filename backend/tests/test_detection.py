@@ -130,3 +130,121 @@ def test_non_critical_config_event_adds_no_score_and_no_alert(detection, tracker
     assert 'globalCounts' not in aggregate
     assert aggregate['sourceIPs'] == {IP_A}
     assert detection.sns.publish.call_count == 0
+
+
+# ---- sequence rules and diversity bonus ----
+
+@pytest.fixture
+def clock(detection):
+    # The handler reads the time from here, so the order of events inside a window is controlled
+    state = {'now': 1_000_000}
+    real = detection.time
+    detection.time = type('Clock', (), {
+        'time': staticmethod(lambda: state['now']), 'strftime': staticmethod(real.strftime), 'gmtime': staticmethod(real.gmtime)})
+    return state
+
+
+def at(clock, detection, seconds, event):
+    clock['now'] = 1_000_000 + seconds
+    detection.lambda_handler(event, None)
+
+
+def aggregate_of(tracker):
+    return item(tracker, scoring.AGGREGATE_SK)
+
+
+def fired(tracker):
+    return aggregate_of(tracker).get('firedSequences') or set()
+
+
+def test_sg_open_ingress_fires_once_with_bonus(detection, tracker, clock):
+    at(clock, detection, 0, config_event('CreateSecurityGroup', IP_A))
+    at(clock, detection, 5, config_event('AuthorizeSecurityGroupIngress', IP_B))  # any IP counts
+    at(clock, detection, 9, config_event('AuthorizeSecurityGroupIngress', IP_B))
+    aggregate = aggregate_of(tracker)
+    assert aggregate['firedSequences'] == {'sg-open-ingress'}
+    assert aggregate['bonuses'] == {'sg-open-ingress': 200}
+    assert aggregate['globalCounts'] == 200  # security-group events add no score of their own
+    assert detection.sns.publish.call_count == 0  # 200 is MEDIUM: no email, and no SOAR
+
+
+def test_sequence_order_matters(detection, tracker, clock):
+    at(clock, detection, 0, config_event('AuthorizeSecurityGroupIngress', IP_A))
+    at(clock, detection, 5, config_event('CreateSecurityGroup', IP_A))
+    aggregate = aggregate_of(tracker)
+    assert 'firedSequences' not in aggregate and 'globalCounts' not in aggregate
+
+
+def test_defense_evasion_chain_needs_two_distinct_trail_actions_and_a_key_action(detection, tracker, clock):
+    at(clock, detection, 0, config_event('UpdateTrail', IP_A, name='t'))
+    at(clock, detection, 1, config_event('UpdateTrail', IP_A, name='t'))  # same action twice is not distinct
+    at(clock, detection, 2, config_event('ScheduleKeyDeletion', IP_A, keyId='k'))
+    assert not fired(tracker)
+    at(clock, detection, 3, config_event('StopLogging', IP_A, name='t'))
+    aggregate = aggregate_of(tracker)
+    assert aggregate['firedSequences'] == {'defense-evasion-chain', 'diversity-3'}
+    assert aggregate['bonuses']['defense-evasion-chain'] == 200
+    assert aggregate['globalCounts'] == 400 + 400 + 200 + 60
+
+
+def test_recon_then_change_needs_the_change_after_the_fifth_denied_call(detection, tracker, clock):
+    for i in range(4):
+        at(clock, detection, i, denied_event(IP_A))
+    at(clock, detection, 10, config_event('DeleteSecurityGroup', IP_A))
+    at(clock, detection, 11, denied_event(IP_B, 'GetObject'))  # fifth denied call, after the change
+    assert 'recon-then-change' not in fired(tracker)
+    at(clock, detection, 20, config_event('RevokeSecurityGroupIngress', IP_B))
+    aggregate = aggregate_of(tracker)
+    assert aggregate['bonuses']['recon-then-change'] == 150
+    assert aggregate['globalCounts'] == 5 * 40 + 60 + 150  # diversity-3 also holds (3 distinct actions)
+
+
+def test_diversity_tiers_fire_once_each(detection, tracker, clock):
+    at(clock, detection, 0, denied_event(IP_A, 'ListBuckets'))
+    at(clock, detection, 1, denied_event(IP_A, 'ListUsers'))
+    assert not fired(tracker)
+    at(clock, detection, 2, denied_event(IP_B, 'GetObject'))
+    assert aggregate_of(tracker)['bonuses'] == {'diversity-3': 60}
+    at(clock, detection, 3, denied_event(IP_B, 'ListRoles'))
+    assert aggregate_of(tracker)['bonuses'] == {'diversity-3': 60}
+    at(clock, detection, 4, denied_event(IP_B, 'GetUser'))
+    aggregate = aggregate_of(tracker)
+    assert aggregate['bonuses'] == {'diversity-3': 60, 'diversity-5': 100}
+    assert aggregate['globalCounts'] == 5 * 40 + 160
+    at(clock, detection, 5, denied_event(IP_B, 'GetUser'))
+    assert aggregate_of(tracker)['globalCounts'] == 6 * 40 + 160  # tiers are not added again
+
+
+def test_second_evaluation_does_not_add_again(detection, tracker, clock):
+    at(clock, detection, 0, config_event('CreateSecurityGroup', IP_A))
+    at(clock, detection, 1, config_event('AuthorizeSecurityGroupIngress', IP_A))
+    key = {'userIdentity': USER, 'sourceIPAddress': scoring.AGGREGATE_SK}
+    # a concurrent event that still sees the aggregate from before the first bonus
+    stale = {'configChanges': {
+        'CreateSecurityGroup': {'timestamps': [1]}, 'AuthorizeSecurityGroupIngress': {'timestamps': [2]}}}
+    assert [rule for rule, _ in detection.correlation.evaluate(stale)] == ['sg-open-ingress']
+    assert detection.apply_bonuses(tracker, key, stale) is stale  # the condition refuses, nothing is added
+    assert detection.add_bonus(tracker, key, 'sg-open-ingress', 200) is None
+    assert aggregate_of(tracker)['globalCounts'] == 200
+
+
+def test_no_bonus_on_per_ip_items(detection, tracker, clock):
+    at(clock, detection, 0, config_event('CreateSecurityGroup', IP_A))
+    at(clock, detection, 1, config_event('AuthorizeSecurityGroupIngress', IP_A))
+    at(clock, detection, 2, denied_event(IP_A, 'ListBuckets'))
+    per_ip = item(tracker, IP_A)
+    assert per_ip['globalCounts'] == 40
+    assert 'bonuses' not in per_ip and 'firedSequences' not in per_ip
+
+
+def test_bonus_can_alert_but_never_calls_soar(detection, tracker, clock):
+    for i in range(5):
+        at(clock, detection, i, denied_event(IP_A))  # 200
+    at(clock, detection, 10, config_event('CreateSecurityGroup', IP_A))
+    at(clock, detection, 11, config_event('AuthorizeSecurityGroupIngress', IP_A))  # +200 sequence, +60 diversity
+    at(clock, detection, 12, config_event('DeleteSecurityGroup', IP_A))
+    assert aggregate_of(tracker)['globalCounts'] == 610
+    # recon-then-change (+150) fired on the first change; the score reached CRITICAL by bonuses alone, one email
+    assert detection.sns.publish.call_count == 1
+    assert 'Correlation rules fired: ' in detection.sns.publish.call_args.kwargs['Message']
+    assert detection.lambda_client.invoke.call_count == 0
