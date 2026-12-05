@@ -67,6 +67,8 @@ Incidents newest-first across all severities (merged), keyset-paginated.
 `nextCursor` is `null` on the last page. The list leaves out the Bedrock narrative and per-action detail;
 fetch those from the detail route.
 
+A correlated incident (the same user from two or more IPs) has `sourceIPAddress: "MULTIPLE"`, `correlation: "ip-rotation"` and `sourceIPs` (sorted list of the addresses); other incidents do not have the last two fields.
+
 Pagination notes:
 
 - The cursor encodes `{t: timestamp, s: severity index}`. Ties on the same second are ordered by severity,
