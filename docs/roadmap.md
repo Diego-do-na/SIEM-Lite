@@ -22,6 +22,8 @@ README, and the `v1.0` tag.
 
 - ~~MFA for Cognito (TOTP).~~ Done: `cognito_mfa` variable (off by default).
 - ~~Surface detector errors.~~ Done: `SIEMLite/PipelineErrors` metric and alarms.
+- ~~Score resilient to IP rotation.~~ Done: per-user aggregate item, one alert per severity level and window, and a
+  correlated incident when two or more IPs took part (decision 17). To be validated on AWS.
 - AWS WAF (rate-based rules) on CloudFront / API Gateway.
 - Customer-managed KMS keys: S3 buckets, API log group, Lambda log groups, DynamoDB, Lambda environment; S3 access
   logging. Removes the matching Checkov skips.

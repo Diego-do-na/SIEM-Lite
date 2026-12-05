@@ -12,7 +12,7 @@ flowchart LR
         CT[CloudTrail] --> EB[EventBridge]
         EB --> DET[Lambda detection]
         DET --> TT[(threshold_tracker)]
-        DET -->|HIGH/CRITICAL| SNS[SNS alerts]
+        DET -->|first HIGH, first CRITICAL per window| SNS[SNS alerts]
         DET -->|critical action| SOAR[Lambda SOAR-lite]
         TT -- TTL expiry --> STR[DynamoDB Streams]
         STR --> CON[Lambda consolidator]
@@ -49,6 +49,26 @@ flowchart LR
 
 The detection tier, SOAR-lite and Bedrock triage are described in the [README](../README.md#pipeline-walkthrough).
 This document covers what sits behind the incident table.
+
+## Threshold tracker items
+
+`threshold_tracker` has the key `(userIdentity, sourceIPAddress)` and holds two kinds of items per user, both
+with the same 15-minute sliding TTL:
+
+| Item | Sort key | Written by | Used for |
+|---|---|---|---|
+| Per-IP | the real source IP | every event | per-IP incident, SOAR `defensiveActions` |
+| Aggregate | `ALL` (`scoring.AGGREGATE_SK`) | every event, same increment | severity, alerts, correlated incident |
+
+The aggregate item also has `sourceIPs` (a string set) and `alertedRank` (the highest severity already emailed,
+LOW=1 to CRITICAL=4). The detector sends an alert only if a conditional write moves `alertedRank` up, so there is
+at most one email per severity level, user and window. SOAR is invoked for every critical event, outside that
+dedupe. When the aggregate item expires, the consolidator writes a correlated incident only if `sourceIPs` has
+two or more addresses (`sourceIPAddress = MULTIPLE`, `correlation = ip-rotation`, `sourceIPs` as a list). The
+Streams filter (TTL removals only) matches the aggregate items too, and no IAM change is needed: conditional
+`UpdateItem` uses the same permission.
+
+Cost: one more item and about four more write requests per event (on-demand). Negligible at this volume.
 
 ## Data flow of an incident
 
