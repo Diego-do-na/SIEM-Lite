@@ -186,6 +186,8 @@ flowchart TD
 
 5. **Incremental analytics** (`incident_exporter`). Every new incident that lands in the permanent table is streamed (Streams `INSERT` only) to S3 twice: a **raw** copy (`year=/month=/day=/<id>.json`, the unmodified record) and a **processed** copy as a single JSON line under `incidents/day=YYYY-MM-DD/<id>.json`. A Glue Data Catalog table with **partition projection** on that one `day` date partition exposes it to Athena: no crawler, no Glue job, no partition-registration step. Every query must filter on `day`; this is enforced in the code that builds the SQL (see [decisions](docs/decisions.md)).
 
+   **Daily Parquet compaction** (`compaction`). A Lambda scheduled at 00:30 UTC copies each finished day to Parquet (`parquet/day=YYYY-MM-DD/`, a second Glue table `incidents_parquet`) with an Athena `INSERT INTO ... SELECT`, and records the last compacted day as a watermark in the cache table. The analytics reports and the weekly summary read Parquet up to the watermark and the JSON lines after it, with a literal `day` filter on both sides. The JSON lines are kept, so a missing watermark only means slower queries, never wrong ones. A backfill script compacts existing data. At low volume the gain is small; `scripts/measure-athena-scan.sh` measures it on your data.
+
 6. **Weekly report** (`weekly_summary`). An EventBridge schedule (Sundays at 07:00 UTC) fires a Lambda that queries Athena for the trailing 7 days, aggregates by severity, source IP and MITRE technique, and, only if there is activity, asks Bedrock for a short executive summary before publishing to SNS. Bedrock receives the aggregates, never raw incident data.
 
 > Resource names carry a configurable prefix (`<project_name>-<environment>`, for example `siem-lite-prod`), so a copy can live next to an existing deployment in the same account.
@@ -367,6 +369,8 @@ export AWS_REGION=us-east-2          # the region you deployed to
 
 This writes seven incidents (all severities, several source IPs and regions) into the `incident_reports` table. The DynamoDB stream then exports them to S3 exactly like real incidents, so they appear in the dashboard and in Athena. Running it again replaces the previous synthetic incidents.
 
+To exercise the Parquet path, run `../../scripts/compact-backfill.sh` afterwards (it compacts everything up to yesterday; today is compacted by the next scheduled run), then `../../scripts/measure-athena-scan.sh <from> <to>` to compare what Athena scans on the JSON and Parquet tables.
+
 ### Trigger a real detection (test account only)
 
 This needs `enable_cloudtrail = true`, `enable_config = true` and `enable_event_rules = true`. Use an account where briefly switching off logging is acceptable.
@@ -427,7 +431,7 @@ Things worth knowing:
 
 ## Cost
 
-Cost is pay-per-use and idles near zero: on-demand DynamoDB, Lambda, HTTP API, CloudFront's free tier. The pieces that grow with real activity are Bedrock (one call per incident plus one per week), Athena queries, and CloudTrail and AWS Config data if you enable them. In the author's test account the whole stack cost a few US dollars in a month of testing, including the Config recorder. An AWS Budget (`monthly_budget_usd`, default 5, applied to the whole account) emails you before it gets out of hand, and CloudWatch alarms watch the API, the Lambda errors, the errors the pipeline handles itself and the dead-letter queue. CloudWatch includes 10 alarms in its free tier and this stack defines 12, so expect about USD 0.20 a month for the other two (the queue and the custom metric are near zero at this volume). Check the AWS pricing pages for your region before leaving it running.
+Cost is pay-per-use and idles near zero: on-demand DynamoDB, Lambda, HTTP API, CloudFront's free tier. The pieces that grow with real activity are Bedrock (one call per incident plus one per week), Athena queries (including the daily Parquet compaction: one Lambda run and a few Athena queries a day, cents per month), and CloudTrail and AWS Config data if you enable them. In the author's test account the whole stack cost a few US dollars in a month of testing, including the Config recorder. An AWS Budget (`monthly_budget_usd`, default 5, applied to the whole account) emails you before it gets out of hand, and CloudWatch alarms watch the API, the Lambda errors, the errors the pipeline handles itself, the dead-letter queue and the daily compaction. CloudWatch includes 10 alarms in its free tier and this stack defines 13, so expect about USD 0.30 a month for the other three (the queue and the custom metric are near zero at this volume). Check the AWS pricing pages for your region before leaving it running.
 
 ## Security model
 
@@ -474,7 +478,7 @@ The test that exposed a real bug (the detector crashed on denied calls whose `re
 | Bedrock triage after scoring, never before | The LLM never decides severity: it explains a decision a deterministic engine already made. This keeps the alerting path auditable and removes the LLM as a single point of failure for detection itself. |
 | SOAR scoped to "protect the resource," not "punish the actor" | No credential revocation or user disablement: that requires an identity-governance system with its own blast-radius analysis, out of scope here by design. |
 | SOAR only reports success after verifying the final state | A recreated trail that is not logging is not a remediation. Found as a real bug: `create_trail` does not start logging. |
-| Incremental ETL instead of a weekly Glue batch | The first design batched raw data into Parquet weekly. Replaced by writing one small JSON line per incident at insert time: no job to schedule or fail, data queryable immediately, and at this volume Parquet gives no benefit. Parquet + compaction returns in 1.1 when volume justifies it. |
+| Incremental ETL instead of a weekly Glue batch | The first design batched raw data into Parquet weekly. Replaced by writing one small JSON line per incident at insert time: no job to schedule or fail, data queryable immediately, and at this volume Parquet gives no benefit. Once a day is over, a daily Lambda compacts it into Parquet and a watermark tells readers which table holds which days (JSON stays as the landing format and fallback). The gain at current volume is small and measurable with a script. |
 | One date partition with projection, and a mandatory `day` predicate | Year/month/day projection over several years created thousands of candidate partitions and made queries on seven files take 14 to 100 seconds; a single projected date partition brought them to about a second. Partition pruning has to be a rule, not a habit. |
 | Cache keyed by data version, not only by time | Dashboards re-query constantly; the version (last incident timestamp) invalidates exactly when data changes. A 60 s floor and per-endpoint max age bound staleness and cost. |
 | HTTP API + Cognito JWT authorizer, read-only | Lowest cost and least surface: no writes through the API in 1.0, authentication enforced before the Lambda runs. |
@@ -516,10 +520,11 @@ Documented deliberately, because a security project that only lists what works i
 backend/
   functions/
     pipeline/    detection, baseline_updater, soar_response,
-                 incident_consolidator, incident_exporter, weekly_summary
+                 incident_consolidator, incident_exporter, weekly_summary, compaction
     api/         incidents, stats, analytics, health
   shared/        scoring, MITRE map, behavior baseline, API utilities
   infra/         Terraform (one file per resource type) + .checkov.yaml
+  tests/         pytest unit tests (range builder, compaction watermark)
 frontend/        static dashboard (published by Terraform; config.example.js for local use)
 scripts/         smoke-test.sh, seed-incidents.sh, rotate-admin-key.sh
 docs/            architecture, api, security, deployment, testing, decisions, roadmap
@@ -543,7 +548,7 @@ docs/            architecture, api, security, deployment, testing, decisions, ro
 
 **1.0 (deployed and validated):** the stack runs on real AWS (us-west-2), the dashboard is served from a private S3 bucket through CloudFront, and the detection and response paths were tested with real CloudTrail and Config events (StopLogging, DeleteTrail and denied calls; see [Testing](#testing)).
 
-**1.1 (hardening and depth):** WAF, customer-managed KMS keys and S3 access logs, Parquet with periodic compaction and a backfill script, an admin-only `POST /actions` (acknowledge/close, manual SOAR re-run) with audit trail, Athena-backed search, and the detection improvements below.
+**1.1 (hardening and depth):** WAF, customer-managed KMS keys and S3 access logs, an admin-only `POST /actions` (acknowledge/close, manual SOAR re-run) with audit trail, Athena-backed search, and the detection improvements below.
 
 **Detection improvements (1.1 / 1.2):**
 
