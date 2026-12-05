@@ -19,8 +19,10 @@ cd backend/tests && python -m pytest -q
 
 They cover the detection Lambda (per-IP and aggregate scores, `sourceIPs`, same increment on both items, Rule 3
 off keeps the per-IP numbers, one SNS alert per severity rank, SOAR invoked for every critical event even when the
-alert is deduplicated) and the consolidator (an aggregate item with one IP is skipped, with two IPs it writes a
-`MULTIPLE` incident; Bedrock is replaced by a stub). They are not run in CI yet.
+alert is deduplicated; each sequence rule fires once, order matters, diversity tiers, a second evaluation of the
+same snapshot adds nothing, no bonus on per-IP items, bonuses never call SOAR) and the consolidator (an aggregate
+item with one IP and no bonus is skipped, with two IPs it writes a `MULTIPLE` incident, with one IP and bonuses a
+`sequence` incident; Bedrock is replaced by a stub). They are not run in CI yet.
 
 The API functions were exercised earlier against moto-mocked DynamoDB, covering:
 
@@ -83,6 +85,26 @@ VPN):
    (`MULTIPLE`, "Correlated: same user from 2 IPs") in the dashboard. With a single IP only the per-IP incident
    appears.
 6. `scripts/seed-incidents.sh` also inserts one correlated incident for the dashboard and exporter.
+
+### Sequence rules (to be validated on AWS)
+
+In a test account, with a test IAM user that may create security groups, in a throwaway VPC (nothing is attached
+to the group, so nothing is really exposed):
+
+1. `aws ec2 create-security-group --group-name siem-seq-test --description test --vpc-id <vpc>`
+2. Within 15 minutes: `aws ec2 authorize-security-group-ingress --group-id <sg> --protocol tcp --port 22 --cidr 0.0.0.0/0`
+3. In the tracker table, item `(user, ALL)` has `bonuses = {sg-open-ingress: 200}`, `firedSequences` with that rule
+   and `globalCounts` 200 (Medium: no email, no SOAR). Repeat step 2: nothing is added again. The per-IP item
+   has no `bonuses`.
+4. Add a few denied calls (for example `aws iam list-users` with a user that may not call it) and repeat
+   a security-group change: `recon-then-change` (+150) and diversity (+60 at 3 different actions) appear in
+   `bonuses`; when the total crosses 400 an alert email arrives and names the rules.
+5. About 15 minutes after the last event: a `sequence` incident with the bonus lines in "How the score was built"
+   and "Sequence detected: Security group created, then opened", next to the per-IP incident.
+6. Clean up: `aws ec2 revoke-security-group-ingress --group-id <sg> --protocol tcp --port 22 --cidr 0.0.0.0/0`
+   and `aws ec2 delete-security-group --group-id <sg>` (these two are recorded but add no score).
+
+No new recurring cost: the bonuses are extra writes on an item that already exists (a few per window).
 
 ## Detection and response, validated on real AWS (us-west-2, 25 Oct 2026)
 

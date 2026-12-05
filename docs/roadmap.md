@@ -42,7 +42,13 @@ README, and the `v1.0` tag.
 - Incident status workflow (acknowledge, close) and reports in the dashboard (list, view, PDF), both behind the
   `POST /actions` and reports endpoints above.
 
-## 1.2: product
+## 1.2: detection depth and product
 
-To be defined after 1.1; candidates: multi-account ingestion, notification channels beyond email, tunable
+Done:
+
+- Sequence rules (`sg-open-ingress`, `defense-evasion-chain`, `recon-then-change`) and the action diversity
+  bonus on the per-user aggregate item, bounded and once per window, shown in the incident score breakdown
+  (decision 18). To be validated on AWS.
+
+To be defined after 1.1; candidates: more sequence chains, multi-account ingestion, notification channels beyond email, tunable
 detection rules from the UI, per-user baselines dashboard.

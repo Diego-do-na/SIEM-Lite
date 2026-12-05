@@ -67,9 +67,23 @@ All of these are the demo data mode of the dashboard.
 
 | Rule | Looks at | What it does |
 |---|---|---|
-| **Rule 1: critical configuration changes** | CloudTrail `StopLogging`, `DeleteTrail`, `UpdateTrail`; security group changes (`CreateSecurityGroup`, `DeleteSecurityGroup`, `Authorize`/`Revoke` `SecurityGroupIngress`/`Egress`); KMS `DisableKey`, `ScheduleKeyDeletion` | Only the four critical events (`StopLogging`, `DeleteTrail`, `DisableKey`, `ScheduleKeyDeletion`) add their weight to the user's running score. `UpdateTrail` and the security group changes are recorded in the incident (count and MITRE technique) but add no score. |
+| **Rule 1: critical configuration changes** | CloudTrail `StopLogging`, `DeleteTrail`, `UpdateTrail`; security group changes (`CreateSecurityGroup`, `DeleteSecurityGroup`, `Authorize`/`Revoke` `SecurityGroupIngress`/`Egress`); KMS `DisableKey`, `ScheduleKeyDeletion` | Only the four critical events (`StopLogging`, `DeleteTrail`, `DisableKey`, `ScheduleKeyDeletion`) add their weight to the user's running score. `UpdateTrail` and the security group changes are recorded in the incident (count and MITRE technique) and add no score of their own, but they can raise the score through the [sequence rules](#sequence-rules-and-diversity-bonus-12). |
 | **Rule 2: denied access** | Any call that fails with `AccessDenied`, `UnauthorizedAccess` or `Client.UnauthorizedAccess` on S3, IAM, EC2, KMS or STS | Adds about 40 points per denied call, so repetition (probing) is what raises the severity. Labeled `T1110` in MITRE terms; that label is generic, not proof of password guessing. |
 | **Rule 3: behavioral baseline** (optional) | Valid activity of each IAM user | Multiplies the score of a new event when it happens at an unusual hour or from an unseen network. See [Rule 3](#rule-3-behavioral-baseline-optional-module). |
+
+### Sequence rules and diversity bonus (1.2)
+
+Single events cannot show a plan, so the per-user aggregate item (all source IPs of the user in the 15-minute window) also gets a few bounded bonuses. They are defined as data in `backend/shared/correlation.py`, are computed on the aggregate item only (never on per-IP items), and each one is added at most once per window (a conditional write on the `firedSequences` set guards against concurrent events). They raise the severity and the alert like any other points, but they never trigger the automatic response.
+
+| Rule | Fires when (within the window, any source IP) | Bonus | MITRE |
+|---|---|---:|---|
+| `sg-open-ingress` | `CreateSecurityGroup`, then `AuthorizeSecurityGroupIngress` | 200 | T1562.007 |
+| `defense-evasion-chain` | two or more different actions among `StopLogging`, `DeleteTrail`, `UpdateTrail`, plus `DisableKey` or `ScheduleKeyDeletion` | 200 | T1562.008, T1485 |
+| `recon-then-change` | five or more denied calls, followed by any configuration change | 150 | none added |
+| `diversity-3` | three different action names in the window (denied or config) | 60 | none added |
+| `diversity-5` | five different action names in the window | 100 | none added |
+
+Order is checked with the first recorded time of each action (for `recon-then-change`, the fifth denied call against the latest change); equal seconds count as "followed by". The bonuses appear as their own lines in the score breakdown of the incident (`sequence:<rule>`, `diversity:<tier>`) and the alert email names the rules that fired.
 
 ### Action weights and severity
 
@@ -86,6 +100,7 @@ All of these are the demo data mode of the dashboard.
 | `RevokeSecurityGroupIngress` / `AuthorizeSecurityGroupEgress` | none | T1562.007 | None (recorded only) |
 | `RevokeSecurityGroupEgress` | none | T1562.007 | None (recorded only) |
 | Any denied call (Rule 2) | about 40 | T1110 | Alert only (through the score) |
+| Sequence rule or diversity tier | 60 to 200, once per window | see the table above | None (alert only) |
 
 The score of an incident is the sum of the weights of everything in it (it has no ceiling). The severity comes from fixed thresholds:
 
@@ -182,7 +197,7 @@ flowchart TD
 
 3. **Automated response (SOAR-lite)** (`soar_response`). Invoked asynchronously by the detection Lambda only for the four critical actions. It restarts CloudTrail logging, re-enables or cancels deletion of the KMS key, or recreates a deleted trail by reading its last known configuration from **AWS Config**. Idempotent per `(action, targetResource)`, so retries never double-remediate. Explicitly scoped to *protecting the resource*, not chasing the attacker (see [Known limitations](#known-limitations)).
 
-4. **Consolidation and AI triage** (`incident_consolidator`). When an item in the tracker table expires, DynamoDB Streams (filtered to real TTL expirations, never manual deletes) triggers this Lambda. It maps the accumulated actions to MITRE ATT&CK techniques, computes a per-action score breakdown, and makes **one synchronous call to Amazon Bedrock (Claude Sonnet)** to generate a three-paragraph analyst narrative: what happened, why it matters (with the MITRE technique), and what to do next given what SOAR already mitigated. Per-IP items become incidents as before. An aggregate item becomes an extra *correlated* incident (`sourceIPAddress = MULTIPLE`, `correlation = ip-rotation`, with the list of IPs) only when two or more IPs took part; with a single IP the per-IP incident already says everything. The finished incident is written once to `incident_reports` (no TTL, permanent record). If Bedrock fails, the incident is still saved with a fallback message instead of being lost.
+4. **Consolidation and AI triage** (`incident_consolidator`). When an item in the tracker table expires, DynamoDB Streams (filtered to real TTL expirations, never manual deletes) triggers this Lambda. It maps the accumulated actions to MITRE ATT&CK techniques, computes a per-action score breakdown, and makes **one synchronous call to Amazon Bedrock (Claude Sonnet)** to generate a three-paragraph analyst narrative: what happened, why it matters (with the MITRE technique), and what to do next given what SOAR already mitigated. Per-IP items become incidents as before. An aggregate item becomes an extra *correlated* incident (`sourceIPAddress = MULTIPLE`, `correlation = ip-rotation`, with the list of IPs) when two or more IPs took part. With a single IP it is skipped, unless a sequence or diversity bonus fired: then it is written for that IP with `correlation = sequence`, with its higher score, `bonuses` and `firedSequences`, next to the per-IP incident of the same window. The fired rules are named in the Bedrock prompt and add their MITRE techniques. The finished incident is written once to `incident_reports` (no TTL, permanent record). If Bedrock fails, the incident is still saved with a fallback message instead of being lost.
 
 5. **Incremental analytics** (`incident_exporter`). Every new incident that lands in the permanent table is streamed (Streams `INSERT` only) to S3 twice: a **raw** copy (`year=/month=/day=/<id>.json`, the unmodified record) and a **processed** copy as a single JSON line under `incidents/day=YYYY-MM-DD/<id>.json`. A Glue Data Catalog table with **partition projection** on that one `day` date partition exposes it to Athena: no crawler, no Glue job, no partition-registration step. Every query must filter on `day`; this is enforced in the code that builds the SQL (see [decisions](docs/decisions.md)).
 
@@ -496,7 +511,8 @@ Documented deliberately, because a security project that only lists what works i
 - Tested on accounts with no other workload; the noise of a real, actively used account is covered only by what was simulated. The detection paths were validated manually on real AWS (see [Testing](#testing)) rather than by automated end-to-end tests.
 - IP rotation is handled by the per-user aggregate item, but the result is a separate correlated incident next to the per-IP ones, not a replacement of them: the automatic response and its audit trail stay on the per-IP incidents.
 - The alert is marked as sent before the email is published, so if SNS fails at that moment the alert for that severity level is not retried in the same window (the incident is still created when the window closes).
-- Rule 2 covers denied calls on S3, IAM, EC2, KMS and STS only, and security-group changes and `UpdateTrail` are recorded but neither score nor trigger an automatic response.
+- Rule 2 covers denied calls on S3, IAM, EC2, KMS and STS only. Security-group changes and `UpdateTrail` add no score by themselves and never trigger an automatic response; they only count through the sequence rules and the diversity bonus.
+- The sequence rules are a small fixed list of known chains, checked with the first time of each action and only inside one 15-minute window. A slower chain, or one that mixes accounts, is not seen. A sequence with a single source IP produces two incidents for the same window (the per-IP one and the higher-scoring sequence one) because both items expire on their own; the bonus values are judgment calls, not calibrated on real traffic.
 - Rule 3 has a cold-start blind spot: a brand-new user has a neutral multiplier for their first weeks. Rules 1 and 2 (and the base weights) still protect during that window.
 - The hourly baseline is unimodal: a user with split shifts (for example 9-14 and 20-23) gets averaged toward an hour they never actually work.
 - The IP signal produces false positives for a single user who legitimately appears under several source IPs (IPv4, IPv6, a privacy relay), confirmed in testing with Safari's "Hide IP from Trackers," which routed console traffic through a Cloudflare relay IP.
@@ -553,8 +569,8 @@ docs/            architecture, api, security, deployment, testing, decisions, ro
 **Detection improvements (1.1 / 1.2):**
 
 - ~~**Score resilient to IP rotation.**~~ Done: aggregate scoring per user, with deduplicated alerts and a correlated incident.
-- **Action-diversity signal.** Weight a burst of *different* reconnaissance actions higher than repetition of the same one.
-- **Event-sequence correlation.** Detect known attack chains (for example a security-group change followed by broadening an ingress rule).
+- ~~**Action-diversity signal.**~~ Done (1.2): bonus at 3 and 5 different actions in a window.
+- ~~**Event-sequence correlation.**~~ Done (1.2): three known chains (`sg-open-ingress`, `defense-evasion-chain`, `recon-then-change`). More chains and tunable values are future work.
 - **Recalibrated severity thresholds** against real traffic, and **MFA-aware scoring**.
 - **Rule 3 baseline improvements.** Group IPv4/IPv6/relay addresses per user, support multimodal schedules, separate weekday/weekend patterns, handle time zones.
 - **SOAR v2 and recovery tags.** Opt-in resource tagging so automated response can safely cover actions currently excluded for being ambiguous. A resource tagged for recovery would have its configuration saved by SIEM Lite and rebuilt if it is deleted or altered. The dashboard already has the Response page and a preview of the protected-resources view; the backend (tag convention, snapshots, restore) is not built.
