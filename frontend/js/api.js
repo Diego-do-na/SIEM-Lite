@@ -19,10 +19,12 @@ export async function enableMock(mode) {
     mock.configure(mode);
 }
 
-export async function api(path, { auth = true } = {}) {
-    if (mock) return mock.handle(path);
+// method and body (a plain object, sent as JSON) are only used by the status change, the one write
+export async function api(path, { auth = true, method = "GET", body } = {}) {
+    if (mock) return mock.handle(path, { method, body });
 
     const headers = {};
+    if (body !== undefined) headers["Content-Type"] = "application/json";
     if (auth) {
         const token = await getToken();
         if (!token) {
@@ -31,13 +33,13 @@ export async function api(path, { auth = true } = {}) {
         }
         headers.Authorization = "Bearer " + token;
     }
-    const res = await fetch(window.SIEM_CONFIG.apiUrl + path, { headers });
+    const res = await fetch(window.SIEM_CONFIG.apiUrl + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
     if (res.status === 401) {
         clearSession();
         onSignedOut("expired");
         throw new ApiError("Session expired", 401);
     }
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new ApiError(body.error || "Request failed (" + res.status + ")", res.status);
-    return body;
+    const reply = await res.json().catch(() => ({}));
+    if (!res.ok) throw new ApiError(reply.error || "Request failed (" + res.status + ")", res.status);
+    return reply;
 }

@@ -107,6 +107,14 @@ export function incident(severity, timestamp) {
     return api("/incidents/" + encodeURIComponent(severity) + "/" + encodeURIComponent(timestamp));
 }
 
+// Admin only on the server (403 for a viewer). The status of an incident is operational data: nothing here
+// changes the analytics, so the memo is left alone
+export function setStatus(severity, timestamp, status, note) {
+    const body = { status };
+    if (note) body.note = note;
+    return api("/incidents/" + encodeURIComponent(severity) + "/" + encodeURIComponent(timestamp) + "/status", { method: "POST", body });
+}
+
 // Totals per severity for the last `n` days and for the `n` days before them (only when the 90 days cover both)
 export function summarize(days90, requested) {
     const n = requested > 0 ? requested : days90.length;

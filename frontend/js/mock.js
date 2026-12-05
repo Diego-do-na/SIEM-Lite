@@ -192,8 +192,30 @@ function build() {
         _defensive: []
     });
     list.sort((a, b) => b.timestamp - a.timestamp || SEV_ORDER[a.severity] - SEV_ORDER[b.severity]);
+    giveStatuses(list, now);
     gen = { rand, make };
     return list;
+}
+
+// Statuses come from a generator of their own, so the incidents above keep the numbers they always had.
+// Recent incidents are mostly open; older ones were mostly handled
+function giveStatuses(list, now) {
+    const rand = rng(424242);
+    list.forEach((i) => {
+        const old = now - i.timestamp > 2 * 86400;
+        const r = rand();
+        const final = old ? (r < 0.6 ? "closed" : r < 0.75 ? "acknowledged" : "open") : (r < 0.8 ? "open" : r < 0.93 ? "acknowledged" : "closed");
+        if (final === "open") return;
+        const steps = final === "closed" && rand() < 0.7 ? ["acknowledged", "closed"] : [final];
+        let at = i.timestamp;
+        i.statusHistory = steps.map((status) => {
+            at = Math.min(now, at + 300 + Math.floor(rand() * 3600));
+            return { status, at, by: "demo", note: status === "closed" && rand() < 0.5 ? "Reviewed with the owner of the account, no further action." : "" };
+        });
+        i.status = final;
+        i.statusUpdatedAt = at;
+        i.statusUpdatedBy = "demo";
+    });
 }
 
 function addLive() {
@@ -218,7 +240,7 @@ export function configure(m) {
 const summarize = (i) => ({
     incidentId: i.incidentId, severity: i.severity, timestamp: i.timestamp, globalScore: i.globalScore,
     sourceIPAddress: i.sourceIPAddress, userIdentity: i.userIdentity, mitreTechniques: i.mitreTechniques,
-    duration: i.duration, responseTaken: i.responseTaken, awsRegion: i.awsRegion,
+    duration: i.duration, responseTaken: i.responseTaken, awsRegion: i.awsRegion, status: i.status || "open",
     ...(i.correlation ? { sourceIPs: i.sourceIPs, correlation: i.correlation } : {})
 });
 
@@ -247,7 +269,8 @@ function detail(i) {
     return {
         ...summarize(i), firstSeen: i.firstSeen, lastSeen: i.lastSeen, actionCounts, configChanges: i._config || {},
         ...(i.firedSequences ? { firedSequences: i.firedSequences, bonuses: i.bonuses, actionScores: scoresOf(i) } : {}),
-        defensiveActions: i._defensive.map((d) => ({ ...d })), insights: paragraphs.join("\n\n")
+        defensiveActions: i._defensive.map((d) => ({ ...d })), insights: paragraphs.join("\n\n"),
+        statusHistory: (i.statusHistory || []).map((h) => ({ ...h })), statusUpdatedAt: i.statusUpdatedAt, statusUpdatedBy: i.statusUpdatedBy
     };
 }
 
@@ -302,16 +325,32 @@ function list(params) {
     const ip = params.get("ip") || "";
     const user = (params.get("user") || "").toLowerCase();
     const technique = params.get("technique") || "";
+    const status = (params.get("status") || "").toLowerCase();
     const start = params.get("cursor") ? Number(atob(params.get("cursor"))) : 0;
     const matches = incidents.filter((i) =>
         (!sev || i.severity === sev) && (from === null || i.timestamp >= from) && (to === null || i.timestamp <= to)
         && (!ip || i.sourceIPAddress.startsWith(ip)) && (!user || i.userIdentity.toLowerCase().includes(user))
-        && (!technique || i.mitreTechniques.includes(technique)));
+        && (!technique || i.mitreTechniques.includes(technique)) && (!status || (i.status || "open") === status));
     const page = matches.slice(start, start + limit);
     return { items: page.map(summarize), nextCursor: start + limit < matches.length ? btoa(String(start + limit)) : null };
 }
 
-export async function handle(path) {
+// The only write: the same rules as the Lambda (allowed fields, values and note length). In memory only
+function changeStatus(found, body) {
+    const keys = Object.keys(body || {});
+    if (keys.some((k) => k !== "status" && k !== "note")) throw new ApiError("unknown field: " + keys.find((k) => k !== "status" && k !== "note"), 400);
+    if (!["open", "acknowledged", "closed"].includes(body.status)) throw new ApiError("'status' must be one of open, acknowledged, closed", 400);
+    const note = typeof body.note === "string" ? body.note.trim() : "";
+    if (note.length > 500) throw new ApiError("'note' must be at most 500 characters", 400);
+    const at = Math.floor(Date.now() / 1000);
+    found.status = body.status;
+    found.statusUpdatedAt = at;
+    found.statusUpdatedBy = "demo";
+    found.statusHistory = (found.statusHistory || []).concat([{ status: body.status, at, by: "demo", note }]);
+    return { status: found.status, statusUpdatedAt: at, statusUpdatedBy: "demo", statusHistory: found.statusHistory.map((h) => ({ ...h })) };
+}
+
+export async function handle(path, { method = "GET", body } = {}) {
     await sleep(120 + Math.random() * 220);
     const url = new URL(path, "http://demo.local");
     const parts = url.pathname.split("/").filter(Boolean);
@@ -328,6 +367,11 @@ export async function handle(path) {
         if (mode === "error" && parts[1] === "mitre-techniques") throw new ApiError("Query timed out, retry", 504);
         const days = Number(url.searchParams.get("days") || 30);
         return { report: parts[1], days, generatedAt: now, version: incidents.length ? incidents[0].timestamp : null, cached: false, data: analytics(parts[1], days) };
+    }
+    if (method === "POST" && parts[0] === "incidents" && parts.length === 4 && parts[3] === "status") {
+        const found = incidents.find((i) => i.severity === parts[1] && String(i.timestamp) === parts[2]);
+        if (!found) throw new ApiError("incident not found", 404);
+        return changeStatus(found, body);
     }
     if (parts[0] === "incidents" && parts.length === 3) {
         const found = incidents.find((i) => i.severity === parts[1] && String(i.timestamp) === parts[2]);
