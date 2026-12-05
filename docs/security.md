@@ -35,7 +35,13 @@ hostile input, and a bug in one layer should not become a vulnerability.
   temporary password.
 - `enable_cli_auth = true` adds `ALLOW_ADMIN_USER_PASSWORD_AUTH` so tokens can be obtained with the AWS CLI
   during testing. **Set it to `false` in any shared or long-lived deployment.**
-- MFA is off in 1.0 (planned for 1.1).
+- MFA is optional through `cognito_mfa` (`OFF` by default, `OPTIONAL` or `ON`). Only authenticator apps (TOTP) are
+  enabled, no SMS. With `ON`, the hosted login asks each user to set up an authenticator app at the next sign-in
+  (including the first admin, after the temporary password). **Recommended `ON` for any shared deployment.** With
+  `OPTIONAL`, each user decides, so it protects nobody who does not opt in. The hosted-UI enrollment flow is
+  to be validated on AWS.
+- Logs: the Lambda log groups are kept `log_retention_days` (default 30) with the AWS managed encryption. They hold
+  error types and counts, not user data. A longer retention for audit purposes is a variable change.
 
 ## Frontend hosting
 
@@ -62,10 +68,14 @@ sits behind the API). The real risks are XSS and token handling, covered above. 
 
 ## Known gaps (tracked for 1.1)
 
-- MFA for Cognito users.
+- MFA is available but off by default (see Authentication).
 - AWS WAF in front of CloudFront/API Gateway.
 - Rotation of the long-lived IAM access key used for local administration.
 - Customer-managed KMS keys for S3, the API log group and DynamoDB (Checkov findings are skipped, with the
   reason, in `.checkov.yaml` or inline).
-- API access-log retention is 365 days without a CMK (inline skip `CKV_AWS_158`).
+- API access-log retention is 365 days without a CMK (inline skip `CKV_AWS_158`). The Lambda log groups have no CMK
+  either and keep 30 days by default (global skips `CKV_AWS_158` and `CKV_AWS_338`, with reasons in `.checkov.yaml`).
+- The dead-letter queue uses SQS-managed encryption. Its resource policy only lets this stack's EventBridge rules
+  send (`aws:SourceArn`); the Lambda roles send with a policy limited to that one queue. The queue can hold event
+  details (user names, IPs), so keep read access to it limited to administrators.
 - Throttling is configured at stage level; per-route limits are documented but not exercised.

@@ -51,7 +51,8 @@ Findings:
 
 - **Bug found and fixed.** The detector crashed on events with `requestParameters: null` (typical of denied
   calls). Fix: `event['detail'].get('requestParameters') or {}`. The failure was silent, which is why the
-  1.1 list includes surfacing detector errors.
+  1.1 list included surfacing detector errors, now done: a caught error emits the `SIEMLite/PipelineErrors`
+  metric, which has an alarm (to be validated on AWS).
 - **Duplicate alerts.** An alert is sent for every event at HIGH or above, so one burst produces several
   emails. Known; dedupe per window is planned for 1.1.
 - **Scores depend on arrival.** A burst of N calls may be scored in partial batches, so intermediate

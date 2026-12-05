@@ -115,4 +115,18 @@ Everything is pay-per-use and idle-free; the target is under USD 1 per month at 
 | Bedrock | the main variable cost; one call per incident plus one weekly summary |
 
 Guard rails: Athena per-query scan cutoff (1 GiB), API throttling (10 rps, burst 20), cache floor of 60 s,
-CloudWatch alarms (API 5XX/4XX, Lambda errors) and an AWS Budget, all emailing `alert_email`.
+CloudWatch alarms (API 5XX/4XX, Lambda errors, pipeline errors, dead-letter queue) and an AWS Budget, all emailing `alert_email`.
+
+Failure handling of the pipeline:
+
+- **Caught errors are counted.** The detector, baseline updater, consolidator, exporter and SOAR handlers catch
+  their own errors on purpose (re-raising would make Lambda retry and add the same score twice). Each one prints
+  a CloudWatch Embedded Metric Format line (`SIEMLite/PipelineErrors`, dimension `Function`), and one alarm per
+  function fires on the first error in 5 minutes.
+- **One dead-letter queue** (`<prefix>-pipeline-dlq`, SQS-managed encryption, 14 days) collects what still fails after
+  the retries: EventBridge targets (3 retries, 1 hour), asynchronous Lambda invocations (2 retries) and the two
+  DynamoDB stream mappings (3 retries, failing batches are split to isolate the bad record). Stream failures
+  store the record's position (metadata), not its content; the record is read back from the table. An alarm fires
+  when the queue is not empty.
+- **Logs.** Each function writes to `/siem-lite/<prefix>/<function>`, a log group managed by Terraform with
+  `log_retention_days` (default 30).

@@ -137,5 +137,25 @@ authorization is still flagged by `CKV_AWS_309` instead of being hidden by a bla
 
 ## 15. Alternatives left for later
 
-MFA, WAF, CMKs, a compaction job, atomic counters, admin actions (`POST /actions`, admin group only). See
+WAF, CMKs, a compaction job, atomic counters, admin actions (`POST /actions`, admin group only). See
 [roadmap.md](roadmap.md).
+
+## 16. Pipeline errors: an EMF metric, not re-raising
+
+- **Context.** The detector and the other pipeline handlers catch every exception and return, so Lambda's
+  `Errors` metric never fires and a failure was visible only by reading logs.
+- **Decision.** On each swallowed error the handler prints one CloudWatch Embedded Metric Format line
+  (`SIEMLite/PipelineErrors`, dimension `Function`); an alarm per function emails the ops topic.
+- **Why not re-raise.** Re-raising makes Lambda retry the event, and the detector's score update is not
+  idempotent (`ADD` on the tracker): a retry after a partial run would count the same event twice and could
+  push a user over a severity threshold. Counting the error leaves the behavior as it was.
+- **Why EMF.** No `PutMetricData` call (no extra IAM permission, no latency, no failure mode of its own), and
+  the metric is parsed from any Lambda log group, including the custom ones used here.
+- **Shared code.** `backend/shared/metrics.py` for the functions that get `shared/`; the exporter and SOAR are
+  zipped without it, so they carry a one-line copy. Moving them to the shared zip would change how they are
+  packaged for a few duplicated lines.
+- **What the DLQ adds.** Failures that do escape the handlers (timeouts, crashes, throttling, a bad stream
+  record) are retried a bounded number of times and then stored in one SQS dead-letter queue with its own alarm,
+  instead of being dropped or, for streams, blocking the shard for a day.
+- **Cost.** SQS and EMF are near zero at this volume. The stack now has 12 CloudWatch alarms; 10 are free, the
+  other two cost about USD 0.20 a month.
