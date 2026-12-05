@@ -63,6 +63,13 @@ resource "aws_cloudwatch_event_rule" "weekly_summary" {
     state = var.enable_event_rules ? "ENABLED" : "DISABLED"
 }
 
+# 00:30 UTC: yesterday is complete by then
+resource "aws_cloudwatch_event_rule" "compaction" {
+    name = "${local.prefix}-compaction-trigger"
+    schedule_expression = "cron(30 0 * * ? *)"
+    state = var.enable_event_rules ? "ENABLED" : "DISABLED"
+}
+
 resource "aws_cloudwatch_event_target" "config_changes" {
     rule = aws_cloudwatch_event_rule.config_changes.name
     arn = aws_lambda_function.detection.arn
@@ -119,6 +126,11 @@ resource "aws_cloudwatch_event_target" "weekly_summary" {
     }
 }
 
+resource "aws_cloudwatch_event_target" "compaction" {
+    rule = aws_cloudwatch_event_rule.compaction.name
+    arn = aws_lambda_function.compaction.arn
+}
+
 resource "aws_lambda_permission" "config_changes" {
     statement_id = "AllowEventBridgeConfigChanges"
     action = "lambda:InvokeFunction"
@@ -149,4 +161,12 @@ resource "aws_lambda_permission" "weekly_summary" {
     function_name = aws_lambda_function.weekly_summary.function_name
     principal = "events.amazonaws.com"
     source_arn = aws_cloudwatch_event_rule.weekly_summary.arn
+}
+
+resource "aws_lambda_permission" "compaction" {
+    statement_id = "AllowEventBridgeCompaction"
+    action = "lambda:InvokeFunction"
+    function_name = aws_lambda_function.compaction.function_name
+    principal = "events.amazonaws.com"
+    source_arn = aws_cloudwatch_event_rule.compaction.arn
 }

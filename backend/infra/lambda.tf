@@ -1,7 +1,7 @@
 locals {
     runtime = "python3.14"
-    functions_with_shared = toset(["detection", "baseline_updater", "incident_consolidator"])
-    functions_standalone = toset(["incident_exporter", "weekly_summary", "soar_response"])
+    functions_with_shared = toset(["detection", "baseline_updater", "incident_consolidator", "weekly_summary"])
+    functions_standalone = toset(["incident_exporter", "soar_response", "compaction"])
     functions_api = toset(["incidents", "stats", "analytics", "health"])
 
     # API Gateway gives up at 30 seconds, so analytics (it may wait for Athena) stays just under
@@ -25,6 +25,7 @@ locals {
             CACHE_TABLE_NAME = aws_dynamodb_table.api_cache.name
             ATHENA_DATABASE = aws_glue_catalog_database.catalog.name
             ATHENA_TABLE = aws_glue_catalog_table.incidents.name
+            ATHENA_PARQUET_TABLE = aws_glue_catalog_table.incidents_parquet.name
             ATHENA_WORKGROUP = aws_athena_workgroup.this.name
         }
         health = {}
@@ -210,8 +211,8 @@ resource "aws_lambda_function" "weekly_summary" {
     handler = "handler.lambda_handler"
     timeout = 30
     memory_size = 128
-    filename = data.archive_file.standalone["weekly_summary"].output_path
-    source_code_hash = data.archive_file.standalone["weekly_summary"].output_base64sha256
+    filename = data.archive_file.with_shared["weekly_summary"].output_path
+    source_code_hash = data.archive_file.with_shared["weekly_summary"].output_base64sha256
 
     logging_config {
         log_format = "Text"
@@ -228,6 +229,8 @@ resource "aws_lambda_function" "weekly_summary" {
             SNS_TOPIC_ARN = aws_sns_topic.alerts.arn
             ATHENA_DATABASE = aws_glue_catalog_database.catalog.name
             ATHENA_TABLE = aws_glue_catalog_table.incidents.name
+            ATHENA_PARQUET_TABLE = aws_glue_catalog_table.incidents_parquet.name
+            CACHE_TABLE_NAME = aws_dynamodb_table.api_cache.name
             ATHENA_OUTPUT_LOCATION = "s3://${aws_s3_bucket.athena_results.bucket}/"
             ATHENA_WORKGROUP = aws_athena_workgroup.this.name
             BEDROCK_MODEL_ID = var.bedrock_model_id
@@ -236,6 +239,30 @@ resource "aws_lambda_function" "weekly_summary" {
 
     # The role must be allowed to send to the queue before Lambda validates the configuration
     depends_on = [aws_iam_role_policy.dlq_send]
+}
+
+# Daily job: copies each finished day of incidents/ to Parquet and moves the watermark in the api_cache table
+resource "aws_lambda_function" "compaction" {
+    function_name = "${local.prefix}-compaction"
+    role = aws_iam_role.lambda["compaction"].arn
+    runtime = local.runtime
+    handler = "handler.lambda_handler"
+    timeout = 300
+    memory_size = 128
+    filename = data.archive_file.standalone["compaction"].output_path
+    source_code_hash = data.archive_file.standalone["compaction"].output_base64sha256
+
+    environment {
+        variables = {
+            ATHENA_DATABASE = aws_glue_catalog_database.catalog.name
+            ATHENA_TABLE = aws_glue_catalog_table.incidents.name
+            ATHENA_PARQUET_TABLE = aws_glue_catalog_table.incidents_parquet.name
+            ATHENA_WORKGROUP = aws_athena_workgroup.this.name
+            PROCESSED_BUCKET_NAME = aws_s3_bucket.processed.bucket
+            WATERMARK_TABLE = aws_dynamodb_table.api_cache.name
+            WATERMARK_KEY = "compaction#watermark"
+        }
+    }
 }
 
 resource "aws_lambda_function" "soar_response" {
