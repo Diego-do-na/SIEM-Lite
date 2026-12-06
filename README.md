@@ -45,6 +45,7 @@ Most "SIEM in the cloud" tutorials stop at "CloudTrail → Lambda → alert". SI
 - **AI-assisted triage, not AI-as-classifier**: a deterministic scoring engine decides the severity first; Amazon Bedrock only writes the explanation afterwards. The model can never raise, lower or hide an alert.
 - **Automated, reversible response (SOAR-lite)** for a narrow, justified set of destructive actions (someone turning off your audit trail or your encryption key), with an explicit, documented boundary on what it will *not* do.
 - **An analytics tier** (S3 + Glue Data Catalog + Athena) behind the operational path, fed incrementally per incident, with no batch jobs to maintain.
+- **A weekly PDF report**: Bedrock writes the summary from aggregated statistics only, a container-image Lambda compiles a LaTeX template into a PDF, and the dashboard lists the reports and downloads them through short-lived presigned URLs. The email stays plain text.
 - **A secured API and dashboard**: Cognito login, JWT authorizer, rate limiting, input validation, cache keyed by data version. The dashboard is served from a private S3 bucket through CloudFront with security headers.
 - **Infrastructure as code with a security gate**: Terraform, Checkov in CI, and a protected `main` branch that cannot be merged with a failing scan.
 
@@ -151,7 +152,9 @@ flowchart TD
         ATH["Athena\n(Glue table, partition projection)"]
         WSUM["Lambda: weekly-summary\n(EventBridge schedule)"]
         BR2["Amazon Bedrock\nexecutive summary"]
-        SNS2["SNS\nweekly report"]
+        SNS2["SNS\nweekly report (text)"]
+        S3REP[("S3 reports\nreport.json, report.pdf")]
+        REND["Lambda: report-renderer\n(container image, LaTeX)"]
     end
 
     subgraph Serving["API and dashboard"]
@@ -159,7 +162,7 @@ flowchart TD
         CF["CloudFront + private S3\nstatic dashboard"]
         COG["Cognito\nhosted login + PKCE\ngroups: admin / viewer"]
         APIGW["API Gateway HTTP API\nJWT authorizer + throttling"]
-        APIL["Lambdas: incidents, stats,\nanalytics, health"]
+        APIL["Lambdas: incidents, stats,\nanalytics, health, actions, reports"]
         CACHE[("DynamoDB\napi-cache")]
     end
 
@@ -181,11 +184,13 @@ flowchart TD
     EXP --> S3P --> ATH
     ATH --> WSUM <-. summary .-> BR2
     WSUM --> SNS2
+    WSUM --> S3REP -- S3 event --> REND --> S3REP
     USER --> CF
     USER --> COG
     USER -- Bearer JWT --> APIGW --> APIL
     APIL --> T2
     APIL --> ATH
+    APIL -- presigned URL --> S3REP
     APIL <-.-> CACHE
 ```
 
@@ -203,7 +208,7 @@ flowchart TD
 
    **Daily Parquet compaction** (`compaction`). A Lambda scheduled at 00:30 UTC copies each finished day to Parquet (`parquet/day=YYYY-MM-DD/`, a second Glue table `incidents_parquet`) with an Athena `INSERT INTO ... SELECT`, and records the last compacted day as a watermark in the cache table. The analytics reports and the weekly summary read Parquet up to the watermark and the JSON lines after it, with a literal `day` filter on both sides. The JSON lines are kept, so a missing watermark only means slower queries, never wrong ones. A backfill script compacts existing data. At low volume the gain is small; `scripts/measure-athena-scan.sh` measures it on your data.
 
-6. **Weekly report** (`weekly_summary`). An EventBridge schedule (Sundays at 07:00 UTC) fires a Lambda that queries Athena for the trailing 7 days, aggregates by severity, source IP and MITRE technique, and, only if there is activity, asks Bedrock for a short executive summary before publishing to SNS. Bedrock receives the aggregates, never raw incident data.
+6. **Weekly report** (`weekly_summary`). An EventBridge schedule (Sundays at 07:00 UTC) fires a Lambda that queries Athena for the trailing 7 days, aggregates by severity, source IP and MITRE technique, and, only if there is activity, asks Bedrock for a short executive summary (as JSON: overview, patterns, recommendation) before publishing to SNS. Bedrock receives the aggregates, never raw incident data. The function also writes `reports/<date>/report.json` to the reports bucket; that object starts the `report_renderer` Lambda (a container image with TeX Live, built in AWS by CodeBuild), which compiles a LaTeX template into `report.pdf` next to it. The email stays plain text and says the PDF is in the dashboard.
 
 > Resource names carry a configurable prefix (`<project_name>-<environment>`, for example `siem-lite-prod`), so a copy can live next to an existing deployment in the same account.
 
@@ -214,7 +219,7 @@ flowchart TD
 An HTTP API exposes the incident store to a static dashboard. It is read-only except for one admin-only write: changing the status of an incident.
 
 - **Authentication:** Amazon Cognito user pool with hosted login (Authorization Code + PKCE), `admin` and `viewer` groups, admin-create-only (no self sign-up). API Gateway validates the JWT before any code runs.
-- **Endpoints:** `GET /incidents` (filters, keyset pagination across severities, includes the AWS region of each incident), `GET /incidents/{severity}/{timestamp}`, `GET /stats` (counts and trend), `GET /analytics/{report}` (fixed Athena reports: top IPs, MITRE techniques, severity trend, score distribution; `days` limited to 7/30/90), `GET /health`, and `POST /incidents/{severity}/{timestamp}/status` (open, acknowledged or closed, with an optional note; `admin` group only, with an audit trail kept in the incident). `GET /incidents` also takes a `status` filter. Full reference in [docs/api.md](docs/api.md).
+- **Endpoints:** `GET /incidents` (filters, keyset pagination across severities, includes the AWS region of each incident), `GET /incidents/{severity}/{timestamp}`, `GET /stats` (counts and trend), `GET /analytics/{report}` (fixed Athena reports: top IPs, MITRE techniques, severity trend, score distribution; `days` limited to 7/30/90), `GET /health`, `GET /reports` and `GET /reports/{date}` (the weekly reports; the detail carries a presigned PDF link valid for 5 minutes), and `POST /incidents/{severity}/{timestamp}/status` (open, acknowledged or closed, with an optional note; `admin` group only, with an audit trail kept in the incident). `GET /incidents` also takes a `status` filter. Full reference in [docs/api.md](docs/api.md).
 - **Two separate defenses:** token validation (who may call) and input validation (what they may ask: allow-listed parameters, bounded sizes, no free-form SQL).
 - **Abuse and cost control:** stage throttling (10 req/s, burst 20), CORS limited to the dashboard origins, and a **cache keyed by data version** (the timestamp of the last incident), so repeated dashboard loads never re-run Athena unless there is new data. Timed-out Athena queries are explicitly stopped.
 - **Dashboard:** vanilla JS single-page app (no build step, no dependencies) in `frontend/`. `terraform apply` publishes it to a private S3 bucket behind CloudFront (Origin Access Control and security headers) and generates its `config.js` from the other resources. Tokens live in `sessionStorage` and all untrusted text is rendered with `textContent`. See [frontend/README.md](frontend/README.md) and [Using the dashboard](#using-the-dashboard).
@@ -327,6 +332,8 @@ terraform apply
 terraform output
 ```
 
+The first apply also builds the container image of the report renderer in AWS (CodeBuild) and waits for it, which adds about 5 to 10 minutes; it needs only Terraform and the AWS CLI, no Docker. Later applies skip the build unless the renderer sources change.
+
 Useful outputs: `frontend_url` (the dashboard), `api_url`, `cognito_login_url`, `cognito_user_pool_id`, `cognito_client_id`. The first CloudFront distribution takes 5 to 10 minutes to be ready.
 
 Also check your inbox: **confirm the SNS subscription** (alerts will not arrive until you do) and keep the email with the temporary password.
@@ -398,6 +405,16 @@ aws cloudtrail get-trail-status --name siem_management_events --query IsLogging
 
 You should get an alert email, `IsLogging` should be `true` again almost immediately, and about 15 minutes later (see [When does an incident show up?](#pipeline-walkthrough)) the incident appears in the dashboard with the automated response listed. A burst of denied calls from the same identity (repeated calls to an API your credentials are not allowed to use) raises a Low, Medium or High incident depending on how many there are, at roughly 40 points each. Deleting the trail (`aws cloudtrail delete-trail`) is also repaired: it is recreated from its last AWS Config configuration and checked, although tags are not restored.
 
+### Generate a weekly report now
+
+From `backend/infra`:
+
+```bash
+../../scripts/run-weekly-report.sh
+```
+
+It runs the weekly summary (this also sends the weekly email), then waits up to about 3 minutes for `reports/<date>/report.pdf` to appear in the reports bucket. The report is then listed under Reports in the dashboard.
+
 ### Check the API from the command line
 
 Needs `enable_cli_auth = true` while you test (turn it off afterwards):
@@ -418,8 +435,8 @@ It checks that `/health` is public, that every other route (including the status
 | **Entities** | Every source IP and IAM user with its incidents, highest score and mitigation rate, plus a map of the AWS regions where calls were made. Each IP and user has its own page. |
 | **Analytics** | Reports computed in Athena (top IPs, techniques, severity trend, score distribution), statistics from the incidents, and the ATT&CK coverage matrix with the tactics that have no rule listed as gaps. |
 | **Response** | A preview of a future "protected resources" view. The backend for it is not built yet. |
+| **Reports** | The weekly reports (period, totals, severity), each on its own page with the Bedrock summary, the top IPs and techniques, and a Download PDF button. |
 | **Settings** | System health: CloudWatch alarms of the stack (the firing ones with their reason), the pipeline dead-letter queue, pipeline errors per function in the last 24 hours, and how far the Parquet compaction is behind. Refreshes with the rest of the dashboard; the API keeps the answer for a minute. |
-| **Reports** | Placeholder marked "Soon". |
 
 Things worth knowing:
 
@@ -447,7 +464,7 @@ Things worth knowing:
 
 ## Cost
 
-Cost is pay-per-use and idles near zero: on-demand DynamoDB, Lambda, HTTP API, CloudFront's free tier. The pieces that grow with real activity are Bedrock (one call per incident plus one per week), Athena queries (including the daily Parquet compaction: one Lambda run and a few Athena queries a day, cents per month), and CloudTrail and AWS Config data if you enable them. In the author's test account the whole stack cost a few US dollars in a month of testing, including the Config recorder. An AWS Budget (`monthly_budget_usd`, default 5, applied to the whole account) emails you before it gets out of hand, and CloudWatch alarms watch the API, the Lambda errors, the errors the pipeline handles itself, the dead-letter queue and the daily compaction. CloudWatch includes 10 alarms in its free tier and this stack defines 13, so expect about USD 0.30 a month for the other three (the queue and the custom metric are near zero at this volume). Check the AWS pricing pages for your region before leaving it running.
+Cost is pay-per-use and idles near zero: on-demand DynamoDB, Lambda, HTTP API, CloudFront's free tier. The pieces that grow with real activity are Bedrock (one call per incident plus one per week), Athena queries (including the daily Parquet compaction: one Lambda run and a few Athena queries a day, cents per month), and CloudTrail and AWS Config data if you enable them. In the author's test account the whole stack cost a few US dollars in a month of testing, including the Config recorder. An AWS Budget (`monthly_budget_usd`, default 5, applied to the whole account) emails you before it gets out of hand, and CloudWatch alarms watch the API, the Lambda errors, the errors the pipeline handles itself, the dead-letter queue, the daily compaction and the PDF renderer. CloudWatch includes 10 alarms in its free tier and this stack defines 17, so expect about USD 0.70 a month for the other seven (the queue and the custom metric are near zero at this volume). The weekly PDF adds little: the ECR repository holds about 0.5 GB of image (about USD 0.05 a month), CodeBuild runs only when the renderer sources change (about USD 0.03 per build), and the renderer Lambda and the reports bucket are negligible at one report a week. Check the AWS pricing pages for your region before leaving it running.
 
 ## Security model
 
@@ -458,6 +475,7 @@ Cost is pay-per-use and idles near zero: on-demand DynamoDB, Lambda, HTTP API, C
 - **Least privilege:** one IAM role per Lambda, scoped to the tables, buckets and actions it needs (the only function that writes incidents can run `UpdateItem` and nothing else).
 - **Multi-factor authentication:** optional (`cognito_mfa`), authenticator app (TOTP) only. Off by default; `"ON"` is recommended for any shared deployment.
 - **Failure visibility:** the pipeline handlers swallow errors on purpose, so each one also emits a `SIEMLite/PipelineErrors` metric with an alarm. Events that fail every retry (EventBridge, async Lambda, DynamoDB streams) land in a dead-letter queue that has its own alarm.
+- **Weekly PDF:** the reports bucket is private and HTTPS-only. The PDF is downloaded through a presigned URL valid for 5 minutes that the API signs only for `reports/*`; report text is escaped before it reaches LaTeX, which runs without shell escape and with a timeout (see [docs/security.md](docs/security.md)).
 - **Data:** encrypted at rest with AWS-managed keys; Bedrock receives incident facts and aggregates, never raw logs.
 - **Supply chain and CI:** no dependencies in the dashboard (nothing to patch), the CI workflow never receives AWS credentials, and every change goes through Terraform validate and Checkov on a protected `main`.
 
@@ -537,14 +555,15 @@ Documented deliberately, because a security project that only lists what works i
 backend/
   functions/
     pipeline/    detection, baseline_updater, soar_response,
-                 incident_consolidator, incident_exporter, weekly_summary, compaction
-    api/         incidents, stats, analytics, health, actions, system
+                 incident_consolidator, incident_exporter, weekly_summary, compaction,
+                 report_renderer (Dockerfile + LaTeX template)
+    api/         incidents, stats, analytics, health, actions, system, reports
   shared/        scoring, MITRE map, behavior baseline, API utilities
   tests/         pytest + moto tests of the API handlers
   infra/         Terraform (one file per resource type) + .checkov.yaml
   tests/         pytest unit tests (range builder, compaction watermark)
 frontend/        static dashboard (published by Terraform; config.example.js for local use)
-scripts/         smoke-test.sh, seed-incidents.sh, rotate-admin-key.sh
+scripts/         smoke-test.sh, seed-incidents.sh, rotate-admin-key.sh, run-weekly-report.sh, build-report-image.sh
 docs/            architecture, api, security, deployment, testing, decisions, roadmap
 .github/workflows/ci.yml
 ```
@@ -577,9 +596,8 @@ docs/            architecture, api, security, deployment, testing, decisions, ro
 - **Rule 3 baseline improvements.** Group IPv4/IPv6/relay addresses per user, support multimodal schedules, separate weekday/weekend patterns, handle time zones.
 - **SOAR v2 and recovery tags.** Opt-in resource tagging so automated response can safely cover actions currently excluded for being ambiguous. A resource tagged for recovery would have its configuration saved by SIEM Lite and rebuilt if it is deleted or altered. The dashboard already has the Response page and a preview of the protected-resources view; the backend (tag convention, snapshots, restore) is not built.
 - **ML-based anomaly detection**, evaluated only once real account activity exists to train and validate against.
-- **PDF weekly reports** from a LaTeX template compiled in a container-image Lambda.
 
-**1.2 (done, to be validated on AWS):** incident status workflow (acknowledge, close, reopen), admin only, with an audit trail in the incident. Status is operational, so the analytics export is unchanged. **System health** in Settings (alarms, dead-letter queue, pipeline errors, compaction lag), to be validated on AWS.
+**1.2 (done, to be validated on AWS):** weekly PDF reports from a LaTeX template compiled in a container-image Lambda (built by CodeBuild, listed and downloaded from the dashboard). Incident status workflow (acknowledge, close, reopen), admin only, with an audit trail in the incident. Status is operational, so the analytics export is unchanged. **System health** in Settings (alarms, dead-letter queue, pipeline errors, compaction lag), to be validated on AWS.
 
 **Later:** multi-account ingestion, more notification channels, tunable rules from the UI.
 

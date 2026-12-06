@@ -29,7 +29,10 @@ flowchart LR
         CMP --> PQ[(S3 processed<br/>parquet/)]
         PQ --> GLUE
         GLUE --> ATH[Athena]
-        ATH --> WSUM[Lambda weekly_summary] --> SNS2[SNS weekly report]
+        ATH --> WSUM[Lambda weekly_summary] --> SNS2[SNS weekly report, text]
+        WSUM --> REP[(S3 reports<br/>report.json)]
+        REP -- S3 event --> REN[Lambda report_renderer<br/>container image, LaTeX]
+        REN --> REPDF[(S3 reports<br/>report.pdf)]
     end
 
     subgraph Query["Query path"]
@@ -39,6 +42,8 @@ flowchart LR
         APIGW --> L2[Lambda stats]
         APIGW --> L3[Lambda analytics]
         APIGW --> L4[Lambda health]
+        APIGW --> L5[Lambda reports]
+        L5 -. list, read, presign .-> REP
         L1 --> IR
         L2 --> IR
         L2 <--> CACHE[(api_cache)]
@@ -132,13 +137,46 @@ it compacts them again without moving it backwards; a range that leaves a gap co
 claim the days in between). Re-compacting a day at or before the watermark briefly leaves that day empty in
 Parquet, so run backfills when nobody is looking at the dashboard.
 
+## Weekly PDF report
+
+```
+EventBridge (Sun 07:00 UTC) -> weekly_summary
+    Athena (7 days) -> aggregates -> Bedrock (JSON: overview, patterns, recommendation)
+    -> s3://<reports>/reports/<date>/report.json        (<date> = last day of the window, UTC)
+    -> SNS email (text, with a line saying the PDF is in the dashboard)
+S3 event (prefix reports/, suffix report.json) -> report_renderer (container image, arm64)
+    -> fills report.tex, runs pdflatex twice -> s3://<reports>/reports/<date>/report.pdf
+Dashboard -> GET /reports, GET /reports/{date} -> presigned URL (5 min) -> browser downloads the PDF
+```
+
+- **Data first, PDF second.** `weekly_summary` writes `report.json` (version 1: period, totals, top IPs and
+  techniques with ATT&CK names, the three narrative sections, the model id) and never renders anything. A week
+  without incidents also writes a report (with a fixed text and no Bedrock call). If Bedrock fails or answers
+  something that is not the requested JSON, the narrative falls back to the plain paragraphs or to the fixed
+  "summary unavailable" sentence; the report and the email are still produced. If the write itself fails, the
+  email goes out without the PDF line and an error metric is emitted.
+- **Renderer.** `report_renderer` is a Lambda container image: Python plus TeX Live (base, recommended, fonts), about
+  0.5 GB. The template (`template/report.tex`) has placeholders; the handler replaces them in one pass with text
+  escaped by `latex_escape()` (backslash, braces, `$ & # ^ _ % ~`), runs `pdflatex` with `-no-shell-escape` and a
+  timeout, and writes `report.pdf` with `application/pdf`. A failure logs the error type and the last 30 lines of the
+  LaTeX log, emits `PipelineErrors` for `report_renderer`, and re-raises, so the two async retries and then the
+  dead-letter queue apply. Writing `report.pdf` does not trigger it again (the notification matches only `report.json`).
+- **Image build.** Terraform zips the renderer folder and `backend/shared`, uploads the zip to
+  `build-src/report-renderer-<hash>.zip` and starts a CodeBuild build (ARM, privileged for the Docker daemon)
+  through `scripts/build-report-image.sh`, which waits for it. The image tag is the first 12 characters of the
+  zip's SHA-256, so the build runs only when the sources change, and the script skips it if the tag is already in
+  ECR (immutable tags, last 3 images kept). The Lambda is created after the image exists.
+- **Storage.** The reports bucket is private, SSE-S3, HTTPS only. `reports/` expires after 365 days and
+  `build-src/` after 30. No versioning: everything is regenerable.
+- **API.** `api_reports` lists and reads `reports/` and signs the download link. It cannot write.
+
 ## Query path
 
 | Piece | Role |
 |---|---|
 | Cognito user pool | Users, groups (`admin`, `viewer`), hosted login, Authorization Code + PKCE |
 | API Gateway HTTP API | Routing, CORS, JWT validation, throttling, access logs |
-| 6 Lambdas (`backend/functions/api/*`) | `incidents`, `stats`, `analytics`, `health`, `system` (alarms, dead-letter queue and metrics for the Settings page) and `actions` (the only writer: incident status, admin group); shared helpers in `backend/shared/api_utils.py` |
+| 7 Lambdas (`backend/functions/api/*`) | `incidents`, `stats`, `analytics`, `health`, `reports` (weekly reports and presigned PDF links), `system` (alarms, dead-letter queue and metrics for the Settings page) and `actions` (the only writer: incident status, admin group); shared helpers in `backend/shared/api_utils.py` |
 | `api_cache` (DynamoDB, TTL) | Cache keyed by report, validated by the version of the data |
 | Athena workgroup | Analytics SQL, `bytes_scanned_cutoff_per_query` = 1 GiB |
 | `frontend/` | Static SPA (vanilla JS, no build step) |
@@ -162,10 +200,11 @@ steady-state cost of polling is four one-item reads.
 ```
 backend/
   functions/
-    pipeline/      detection, baseline_updater, soar_response, consolidator, incident_exporter, weekly_summary, compaction
-    api/           incidents, stats, analytics, health, actions, system
+    pipeline/      detection, baseline_updater, soar_response, consolidator, incident_exporter, weekly_summary, compaction,
+                   report_renderer (container image: Dockerfile, handler, LaTeX template)
+    api/           incidents, stats, analytics, health, actions, system, reports
   shared/          api_utils.py (responses, cursor, cache rule, counts), incident_query.py (JSON/Parquet union by watermark)
-  infra/           one .tf per service (api, athena, cognito, dynamodb, glue, iam, lambda, s3, sns, ...)
+  infra/           one .tf per service (api, athena, cognito, codebuild, dynamodb, ecr, glue, iam, lambda, s3, sns, ...)
 frontend/          static dashboard
 docs/
 ```
@@ -182,6 +221,7 @@ Everything is pay-per-use and idle-free; the target is under USD 1 per month at 
 | Previous design (weekly Glue job + crawler) | about USD 0.3 to 0.5/month, plus stale data |
 | API Gateway, Lambda, DynamoDB on-demand, Cognito | inside or near the free tier at this volume |
 | System health (`DescribeAlarms`, `GetMetricData`, `GetQueueAttributes`) | one set of calls per minute at most (60 s cache); `GetMetricData` is billed per metric requested (USD 0.01 per 1,000), so even constant polling stays at cents |
+| Weekly PDF report | ECR image about 0.5 GB (about USD 0.05/month); CodeBuild only when the renderer sources change (about USD 0.03 per build); the renderer Lambda and the reports bucket are negligible at one report a week |
 | Bedrock | the main variable cost; one call per incident plus one weekly summary |
 
 Guard rails: Athena per-query scan cutoff (1 GiB), API throttling (10 rps, burst 20), cache floor of 60 s,
