@@ -15,6 +15,14 @@ MITRE_MAP = {
     'ScheduleKeyDeletion': 'T1485',
 }
 
+# Names of the techniques the rules above can produce (mirrors frontend/js/mitre.js), for reports
+TECHNIQUE_NAMES = {
+    'T1562.008': 'Disable or Modify Cloud Logs',
+    'T1562.007': 'Disable or Modify Cloud Firewall',
+    'T1485': 'Data Destruction',
+    'T1110': 'Brute Force',
+}
+
 
 def get_mitre_techniques(item):
     """Collect unique MITRE techniques from every action seen in this incident."""

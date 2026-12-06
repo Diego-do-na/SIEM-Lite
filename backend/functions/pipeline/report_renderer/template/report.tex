@@ -1,0 +1,105 @@
+% SIEM Lite weekly report. The handler replaces every placeholder written between double at signs with text that is already escaped for LaTeX.
+% Only packages of texlive-latex-base, texlive-latex-recommended and lmodern are used (see the Dockerfile).
+\documentclass[10pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\renewcommand{\familydefault}{\sfdefault}
+\usepackage[a4paper,top=2.6cm,bottom=2.4cm,left=2.2cm,right=2.2cm]{geometry}
+\usepackage[table]{xcolor}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{fancyhdr}
+\usepackage[hidelinks,pdftitle={SIEM Lite - Weekly Security Report},pdfauthor={SIEM Lite}]{hyperref}
+
+\definecolor{ink}{HTML}{1F2937}
+\definecolor{accent}{HTML}{1F3A5F}
+\definecolor{muted}{HTML}{6B7280}
+\definecolor{rule}{HTML}{D1D5DB}
+\definecolor{sevcritical}{HTML}{9B2C2C}
+\definecolor{sevhigh}{HTML}{C05621}
+\definecolor{sevmedium}{HTML}{B7791F}
+\definecolor{sevlow}{HTML}{2F855A}
+
+\color{ink}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.55em}
+\setlength{\emergencystretch}{2em}
+\renewcommand{\arraystretch}{1.25}
+\setlength{\heavyrulewidth}{0.8pt}
+\setlength{\lightrulewidth}{0.4pt}
+
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\footrulewidth}{0pt}
+\renewcommand{\headrule}{\color{rule}\hrule width\headwidth height\headrulewidth}
+\fancyhead[L]{\small\bfseries\color{accent}SIEM Lite}
+\fancyhead[R]{\small\color{muted}@@PERIOD@@}
+\fancyfoot[L]{\scriptsize\color{muted}Generated automatically by SIEM Lite. Narrative written by Amazon Bedrock from aggregated statistics only.}
+\fancyfoot[R]{\scriptsize\color{muted}\thepage}
+
+\newcommand{\sectiontitle}[1]{%
+    \vspace{1.1em}%
+    {\large\bfseries\color{accent}#1}\par\nopagebreak
+    {\color{rule}\hrule height 0.4pt}\par\nopagebreak\vspace{0.2em}}
+
+% A figure with its label underneath; the inner tabular keeps the line break out of the KPI row
+\newcommand{\kpi}[3]{%
+    \begin{tabular}{@{}c@{}}
+        {\color{#1}\fontsize{22}{24}\selectfont\bfseries #2}\\[0.2em]
+        {\scriptsize\color{muted}\MakeUppercase{#3}}
+    \end{tabular}}
+
+\begin{document}
+
+{\fontsize{20}{24}\selectfont\bfseries\color{accent}SIEM Lite --- Weekly Security Report}\par
+\vspace{-0.2em}
+{\color{muted}Period: @@PERIOD@@ (UTC)\quad|\quad Generated: @@GENERATED@@}\par
+
+\vspace{0.8em}
+\begin{tabularx}{\linewidth}{@{}*{5}{>{\centering\arraybackslash}X}@{}}
+    \toprule
+    \rule{0pt}{2.4em}\kpi{accent}{@@TOTAL@@}{Incidents} &
+    \kpi{sevcritical}{@@CRITICAL@@}{Critical} &
+    \kpi{sevhigh}{@@HIGH@@}{High} &
+    \kpi{sevmedium}{@@MEDIUM@@}{Medium} &
+    \kpi{sevlow}{@@LOW@@}{Low} \\
+    \bottomrule
+\end{tabularx}
+
+\sectiontitle{Executive summary}
+
+{\bfseries Overview}\par\nopagebreak
+@@OVERVIEW@@
+
+{\bfseries Patterns}\par\nopagebreak
+@@PATTERNS@@
+
+{\bfseries Recommendation}\par\nopagebreak
+@@RECOMMENDATION@@
+
+\sectiontitle{Top source IPs}
+\begin{tabularx}{\linewidth}{@{}lXr@{}}
+    \toprule
+    \textbf{\#} & \textbf{Source IP} & \textbf{Incidents} \\
+    \midrule
+@@IP_ROWS@@
+    \bottomrule
+\end{tabularx}
+
+\sectiontitle{Top MITRE ATT\&CK techniques}
+\begin{tabularx}{\linewidth}{@{}llXr@{}}
+    \toprule
+    \textbf{\#} & \textbf{Technique} & \textbf{Name} & \textbf{Incidents} \\
+    \midrule
+@@TECH_ROWS@@
+    \bottomrule
+\end{tabularx}
+
+\vfill
+{\scriptsize\color{muted}Model: @@MODEL@@}
+
+\end{document}

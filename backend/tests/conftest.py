@@ -51,6 +51,24 @@ SYSTEM_ENV = {
 }
 
 
+REPORTS_ENV = {
+    'REPORTS_BUCKET': 'reports-bucket',
+    'CACHE_TABLE_NAME': 'api-cache',
+}
+
+WEEKLY_ENV = {
+    'CACHE_TABLE_NAME': 'api-cache',
+    'ATHENA_DATABASE': 'db',
+    'ATHENA_TABLE': 'incidents',
+    'ATHENA_PARQUET_TABLE': 'incidents_parquet',
+    'ATHENA_WORKGROUP': 'wg',
+    'ATHENA_OUTPUT_LOCATION': 's3://athena-results/',
+    'SNS_TOPIC_ARN': 'arn:aws:sns:us-east-1:123456789012:alerts-test',
+    'BEDROCK_MODEL_ID': 'test-model',
+    'REPORTS_BUCKET': 'reports-bucket',
+}
+
+
 def load_handler(relative_dir, name):
     # Every function is called handler.py, so each one is loaded under its own module name
     path = BACKEND / 'functions' / relative_dir / 'handler.py'
@@ -80,6 +98,25 @@ def system(monkeypatch, aws):
     for key, value in SYSTEM_ENV.items():
         monkeypatch.setenv(key, value)
     return load_handler('api/system', 'api_system_handler')
+
+
+@pytest.fixture
+def weekly_summary(monkeypatch):
+    for key, value in WEEKLY_ENV.items():
+        monkeypatch.setenv(key, value)
+    return load_handler('pipeline/weekly_summary', 'weekly_summary_handler')
+
+
+@pytest.fixture
+def api_reports(monkeypatch):
+    for key, value in REPORTS_ENV.items():
+        monkeypatch.setenv(key, value)
+    return load_handler('api/reports', 'api_reports_handler')
+
+
+@pytest.fixture
+def report_renderer():
+    return load_handler('pipeline/report_renderer', 'report_renderer_handler')
 
 
 @pytest.fixture
