@@ -68,3 +68,45 @@ def test_per_ip_item_is_consolidated_as_before(consolidator):
     assert 'correlation' not in incident and 'sourceIPs' not in incident
     assert len(incident['defensiveActions']) == 1
     assert 'Source IP: 203.0.113.10' in prompt_of(consolidator)
+
+
+def test_aggregate_with_bonuses_and_two_ips_carries_them(consolidator):
+    event = expired_event(
+        sourceIPs={'203.0.113.10', '198.51.100.20'}, globalCounts=1000,
+        bonuses={'sg-open-ingress': 200}, firedSequences={'sg-open-ingress'},
+        configChanges={'StopLogging': {'count': 1, 'score': 400, 'awsRegion': 'us-east-1'},
+                       'DisableKey': {'count': 1, 'score': 400, 'awsRegion': 'us-east-1'}})
+    consolidator.lambda_handler(event, None)
+    [incident] = stored()
+    assert incident['correlation'] == 'ip-rotation'
+    assert incident['firedSequences'] == ['sg-open-ingress']
+    assert incident['bonuses'] == {'sg-open-ingress': 200}
+    assert incident['actionScores']['sequence:sg-open-ingress'] == 200
+    assert 'T1562.007' in incident['mitreTechniques']
+    assert 'sg-open-ingress (A security group was created' in prompt_of(consolidator)
+
+
+def test_aggregate_with_one_ip_and_bonuses_writes_a_sequence_incident(consolidator):
+    event = expired_event(
+        sourceIPs={'203.0.113.10'}, globalCounts=860, bonuses={'defense-evasion-chain': 200, 'diversity-3': 60},
+        firedSequences={'defense-evasion-chain', 'diversity-3'})
+    consolidator.lambda_handler(event, None)
+    [incident] = stored()
+    assert incident['sourceIPAddress'] == '203.0.113.10'
+    assert incident['sourceIPs'] == ['203.0.113.10']
+    assert incident['correlation'] == 'sequence'
+    assert incident['severity'] == 'CRITICAL' and incident['globalScore'] == 860
+    assert incident['firedSequences'] == ['defense-evasion-chain', 'diversity-3']
+    assert incident['actionScores']['diversity:diversity-3'] == 60
+    assert {'T1562.008', 'T1485'} <= set(incident['mitreTechniques'])
+    assert incident['defensiveActions'] == []
+    prompt = prompt_of(consolidator)
+    assert 'Source IP: 203.0.113.10' in prompt and 'different source IPs' not in prompt
+    assert 'defense-evasion-chain' in prompt
+
+
+def test_per_ip_item_never_gets_sequence_fields(consolidator):
+    consolidator.lambda_handler(expired_event(sourceIPAddress='203.0.113.10', globalCounts=400), None)
+    [incident] = stored()
+    assert 'firedSequences' not in incident and 'bonuses' not in incident
+    assert 'Correlation rules' not in prompt_of(consolidator)

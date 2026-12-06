@@ -7,7 +7,7 @@ import boto3
 from botocore.exceptions import ClientError
 from boto3.dynamodb.conditions import Key
 
-from shared import scoring, behavior_baseline, metrics
+from shared import scoring, behavior_baseline, correlation, metrics
 
 # Initialize the DynamoDB resource and the SNS client. The DynamoDB table name and the SNS topic ARN are retrieved from environment variables.
 dynamodb = boto3.resource('dynamodb')
@@ -83,8 +83,8 @@ def get_behavior_multiplier(user_identity, event_time, source_ip, is_critical):
 WINDOW_SECONDS = 15 * 60
 
 
-def record_event(table, key, branch_attr, event_name, increment, event_source, aws_region, now, source_ip_set=None):
-    # Writes one event on one tracker item and returns the UPDATED_NEW attributes.
+def record_event(table, key, branch_attr, event_name, increment, event_source, aws_region, now, source_ip_set=None, return_values='UPDATED_NEW'):
+    # Writes one event on one tracker item and returns the attributes (UPDATED_NEW, or ALL_NEW for the aggregate).
     # branch_attr: 'actionCounts' (denied calls) or 'configChanges' (Rule 1).
     # increment: score to add, or None for an event that is only recorded (non-critical config events).
     # source_ip_set: only for the aggregate item, adds the real source IP to its set of IPs.
@@ -157,9 +157,46 @@ def record_event(table, key, branch_attr, event_name, increment, event_source, a
         UpdateExpression=expression,
         ExpressionAttributeNames=names,
         ExpressionAttributeValues=values,
-        ReturnValues='UPDATED_NEW'
+        ReturnValues=return_values
     )
     return response.get('Attributes', {})
+
+
+def add_bonus(table, key, rule_id, bonus):
+    # Adds one bonus to the aggregate score, once per window: the condition fails if another event
+    # already recorded this rule. Returns the new attributes, or None when it was already recorded.
+    # The map must exist before a key is set inside it, hence the separate first step.
+    table.update_item(
+        Key=key,
+        UpdateExpression='SET #bs = if_not_exists(#bs, :empty_map)',
+        ExpressionAttributeNames={'#bs': 'bonuses'},
+        ExpressionAttributeValues={':empty_map': {}}
+    )
+    try:
+        response = table.update_item(
+            Key=key,
+            UpdateExpression='SET #gC = if_not_exists(#gC, :zero) + :bonus, #bs.#id = :bonus ADD #fs :rule_set',
+            ConditionExpression='attribute_not_exists(#fs) OR NOT contains(#fs, :rule)',
+            ExpressionAttributeNames={'#gC': 'globalCounts', '#bs': 'bonuses', '#id': rule_id, '#fs': 'firedSequences'},
+            ExpressionAttributeValues={':zero': 0, ':bonus': bonus, ':rule': rule_id, ':rule_set': {rule_id}},
+            ReturnValues='ALL_NEW'
+        )
+        return response['Attributes']
+    except ClientError as e:
+        if e.response['Error']['Code'] == 'ConditionalCheckFailedException':
+            return None
+        raise
+
+
+def apply_bonuses(table, aggregate_key, aggregate_attrs):
+    # Sequence rules and diversity tiers, on the aggregate item only. Returns the latest attributes,
+    # so the severity uses the score with every bonus (and every concurrent event) included.
+    for rule_id, bonus in correlation.evaluate(aggregate_attrs):
+        updated = add_bonus(table, aggregate_key, rule_id, bonus)
+        if updated is not None:
+            aggregate_attrs = updated
+            logger.info(f"Correlation bonus applied: {rule_id}")
+    return aggregate_attrs
 
 
 def claim_alert(table, key, severity):
@@ -213,6 +250,8 @@ def process_severity(table, aggregate_key, aggregate_attrs, user_arn, source_ip,
         return
 
     ip_count = len(aggregate_attrs.get('sourceIPs') or [])
+    fired = sorted(aggregate_attrs.get('firedSequences') or [])
+    sequence_line = f"Correlation rules fired: {', '.join(fired)}\n" if fired else ""
     alert_time = time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())
 
     message = (
@@ -222,6 +261,7 @@ def process_severity(table, aggregate_key, aggregate_attrs, user_arn, source_ip,
         f"Source IPs seen in the window: {ip_count}\n"
         f"Current source IP: {source_ip}\n"
         f"Accumulated score (all source IPs): {global_score}\n"
+        f"{sequence_line}"
         f"Detected at: {alert_time}\n\n"
         f"This is a real-time alert based on activity accumulated within the current "
         f"15-minute detection window. A full incident report, including MITRE ATT&CK "
@@ -293,8 +333,9 @@ def lambda_handler(event, context):
         record_event(table, item_key, branch_attr, event_name, increment, event_source, aws_region, current_timestamp)
         aggregate_attrs = record_event(
             table, aggregate_key, branch_attr, event_name, increment, event_source, aws_region, current_timestamp,
-            source_ip_set={source_ip}
+            source_ip_set={source_ip}, return_values='ALL_NEW'
         )
+        aggregate_attrs = apply_bonuses(table, aggregate_key, aggregate_attrs)
 
         process_severity(table, aggregate_key, aggregate_attrs, userARN, source_ip, event_name, trail_name, key_id)
 

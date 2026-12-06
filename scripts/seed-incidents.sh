@@ -87,6 +87,18 @@ items = [
     incident("LOW",      5 * DAY,        "203.0.113.7",  USER, ["T1110"],              {"AccessDenied": 2},                    False, "us-east-1"),
 ]
 
+# One sequence incident: the consolidator writes it from the aggregate item when a bonus fired with one IP.
+# Security-group events add no score of their own, so the score is 5 denied calls (200) + the bonuses (410)
+sequence = incident("CRITICAL", 40 * 60, "203.0.113.7", USER, ["T1110", "T1562.007"], {"AccessDenied": 5}, False, "us-east-1")
+sequence.update({
+    "globalScore": 610, "correlation": "sequence", "sourceIPs": ["203.0.113.7"],
+    "firedSequences": ["diversity-3", "recon-then-change", "sg-open-ingress"],
+    "bonuses": {"sg-open-ingress": 200, "recon-then-change": 150, "diversity-3": 60},
+    "configChanges": {a: {"count": 1, "awsRegion": "us-east-1", "eventSource": "ec2.amazonaws.com"} for a in ("CreateSecurityGroup", "AuthorizeSecurityGroupIngress")},
+})
+sequence["actionScores"].update({"sequence:sg-open-ingress": 200, "sequence:recon-then-change": 150, "diversity:diversity-3": 60})
+items.append(sequence)
+
 for item in items:
     payload = json.dumps({k: ddb(v) for k, v in item.items()})
     subprocess.run(["aws", "dynamodb", "put-item", "--region", region, "--table-name", table, "--item", payload], check=True)

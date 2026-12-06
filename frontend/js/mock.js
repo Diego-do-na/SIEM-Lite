@@ -175,6 +175,22 @@ function build() {
         sourceIPs: ["198.51.100.230", "203.0.113.42"], correlation: "ip-rotation", responseTaken: false, _defensive: []
     });
     list.push(rotation);
+    // One sequence incident: a security group created and opened after probing, with bonuses on the aggregate score
+    const denied = (count, name) => ({ count, score: count * 40, awsRegion: "us-east-1", eventSource: sourceOf(name) });
+    list.push({
+        incidentId: "5b7e2c41-90a3-4d1f-8c66-1f0a9d3e7b25", severity: "CRITICAL", timestamp: now - 2700, globalScore: 610,
+        sourceIPAddress: "203.0.113.42", userIdentity: "arn:aws:iam::" + ACCOUNT + ":user/dev-sandbox", mitreTechniques: ["T1110", "T1562.007"],
+        duration: 420, firstSeen: now - 3120, lastSeen: now - 2700, responseTaken: false, awsRegion: "us-east-1",
+        sourceIPs: ["203.0.113.42"], correlation: "sequence",
+        firedSequences: ["diversity-3", "recon-then-change", "sg-open-ingress"],
+        bonuses: { "sg-open-ingress": 200, "recon-then-change": 150, "diversity-3": 60 },
+        _actions: { ListBuckets: denied(3, "ListBuckets"), GetObject: denied(2, "GetObject") },
+        _config: {
+            CreateSecurityGroup: { count: 1, awsRegion: "us-east-1", eventSource: "ec2.amazonaws.com" },
+            AuthorizeSecurityGroupIngress: { count: 1, awsRegion: "us-east-1", eventSource: "ec2.amazonaws.com" }
+        },
+        _defensive: []
+    });
     list.sort((a, b) => b.timestamp - a.timestamp || SEV_ORDER[a.severity] - SEV_ORDER[b.severity]);
     gen = { rand, make };
     return list;
@@ -206,6 +222,14 @@ const summarize = (i) => ({
     ...(i.correlation ? { sourceIPs: i.sourceIPs, correlation: i.correlation } : {})
 });
 
+// Names of the breakdown lines of the stored record: actions, then the bonus lines
+const scoresOf = (i) => {
+    const out = {};
+    Object.entries(i._actions).forEach(([name, d]) => { out[name] = d.score; });
+    Object.entries(i.bonuses || {}).forEach(([id, points]) => { out[(id.startsWith("diversity-") ? "diversity:" : "sequence:") + id] = points; });
+    return out;
+};
+
 function detail(i) {
     const user = i.userIdentity.split("/").pop();
     const names = Object.keys(i._actions);
@@ -221,7 +245,8 @@ function detail(i) {
             : "No automated response applies to these actions. Review the activity with the owner of " + user + " if it is unexpected."
     ];
     return {
-        ...summarize(i), firstSeen: i.firstSeen, lastSeen: i.lastSeen, actionCounts, configChanges: {},
+        ...summarize(i), firstSeen: i.firstSeen, lastSeen: i.lastSeen, actionCounts, configChanges: i._config || {},
+        ...(i.firedSequences ? { firedSequences: i.firedSequences, bonuses: i.bonuses, actionScores: scoresOf(i) } : {}),
         defensiveActions: i._defensive.map((d) => ({ ...d })), insights: paragraphs.join("\n\n")
     };
 }

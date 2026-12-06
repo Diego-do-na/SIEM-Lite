@@ -68,6 +68,22 @@ two or more addresses (`sourceIPAddress = MULTIPLE`, `correlation = ip-rotation`
 Streams filter (TTL removals only) matches the aggregate items too, and no IAM change is needed: conditional
 `UpdateItem` uses the same permission.
 
+### Correlation bonuses (1.2)
+
+After the aggregate write (which returns the whole item, `ALL_NEW`), `shared/correlation.py` evaluates the
+sequence rules and diversity tiers on it. For each rule that holds and is not in `firedSequences`, the detector
+creates the `bonuses` map if needed and then does one conditional update:
+`SET globalCounts = globalCounts + :bonus, bonuses.<id> = :bonus ADD firedSequences :rule` with the condition
+`attribute_not_exists(firedSequences) OR NOT contains(firedSequences, :rule)`. If two events evaluate the same
+snapshot, the second update fails its condition and adds nothing. The severity is then computed from the
+`globalCounts` returned by the last bonus update, so the alert dedupe and SOAR logic are unchanged (SOAR still
+depends only on the event name). Per-IP items never get `bonuses` or `firedSequences`.
+
+When the aggregate item expires, the consolidator writes an incident if it has two or more IPs (as before) or at
+least one fired rule. With one IP and bonuses the incident has `sourceIPAddress` = that IP and `correlation =
+sequence`; the per-IP incident for the same window is still written. The incident carries `bonuses`,
+`firedSequences`, the technique list of the fired rules and bonus lines in `actionScores`.
+
 Cost: one more item and about four more write requests per event (on-demand). Negligible at this volume.
 
 ## Data flow of an incident

@@ -69,6 +69,8 @@ fetch those from the detail route.
 
 A correlated incident (the same user from two or more IPs) has `sourceIPAddress: "MULTIPLE"`, `correlation: "ip-rotation"` and `sourceIPs` (sorted list of the addresses); other incidents do not have the last two fields.
 
+An incident built from the aggregate item with a fired sequence or diversity rule (detail route) also has `firedSequences` (sorted list of rule ids), `bonuses` (`{rule id: points}`) and bonus lines in `actionScores` (`sequence:<id>`, `diversity:<id>`). With a single IP its `correlation` is `sequence` and `sourceIPAddress` is that IP; with several IPs `correlation` stays `ip-rotation`.
+
 Pagination notes:
 
 - The cursor encodes `{t: timestamp, s: severity index}`. Ties on the same second are ordered by severity,
