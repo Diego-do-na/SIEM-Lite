@@ -12,12 +12,12 @@ Update the last column as they are done.
 |---|---|---|---|
 | Detection and SOAR (StopLogging, DeleteTrail, denied calls) | Yes | Yes | Yes, 2026-10-25 (see the end of this page) |
 | Pipeline resilience (error metric, alarms, dead-letter queue) | Yes | Yes, 2026-12-05 | Pending: alarm and dead-letter queue failure paths |
-| Parquet compaction and watermark | Yes | Yes, 2026-12-05 | Pending: backfill and the Athena scan comparison |
+| Parquet compaction and watermark | Yes | Yes, 2026-12-05 | Partly, 2026-12-06: the Athena reports over 90 days answer through the new query (JSON side, nothing compacted yet). Backfill and the scan comparison pending |
 | Per-user aggregate score and IP-rotation correlation | Yes | Yes, 2026-12-05 | Pending: real attacks from two IPs |
 | Sequence rules and diversity bonus | Yes | Yes, 2026-12-05 | Pending: a real security group change |
-| Incident status workflow | Yes | Yes, 2026-12-05 | Page loads; the status checks (step 8) are pending |
-| System health (Settings) | Yes | Yes, 2026-12-05 | Page loads; the forced-alarm checks (step 9) are pending |
-| Weekly PDF report | Yes | Yes, 2026-12-05 | Image build and report script succeeded; the other checks of step 10 are pending |
+| Incident status workflow | Yes | Yes, 2026-12-05 | Yes, 2026-12-06: an incident was closed from the dashboard; the list filter and the history show it. The author showed as the Cognito id, fixed to show the e-mail |
+| System health (Settings) | Yes | Yes, 2026-12-05 | Partly, 2026-12-06: dead-letter queue (0), errors in 24 h and the Parquet card read real data; the Alarms card was "Unavailable" (DescribeAlarms denied with alarm ARNs; fixed with `*`). Forced-alarm checks pending |
+| Weekly PDF report | Yes | Yes, 2026-12-05 | Yes, 2026-12-06: report for 2026-11-30 – 2026-12-06 rendered, listed and opened in the dashboard (empty week, no Bedrock call). A week with incidents is pending |
 | Smoke test (`scripts/smoke-test.sh`) after 1.2 | Not applicable | Not applicable | Pending |
 
 ## Automated (CI)
