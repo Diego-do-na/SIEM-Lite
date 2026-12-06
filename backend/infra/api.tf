@@ -11,6 +11,8 @@ locals {
         "GET /analytics/{report}" = "analytics"
         "POST /incidents/{severity}/{timestamp}/status" = "actions"
         "GET /system/health" = "system"
+        "GET /reports" = "reports"
+        "GET /reports/{date}" = "reports"
     }
 }
 

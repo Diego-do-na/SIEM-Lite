@@ -2,7 +2,7 @@ locals {
     runtime = "python3.14"
     functions_with_shared = toset(["detection", "baseline_updater", "incident_consolidator", "weekly_summary"])
     functions_standalone = toset(["incident_exporter", "soar_response", "compaction"])
-    functions_api = toset(["incidents", "stats", "analytics", "health", "actions", "system"])
+    functions_api = toset(["incidents", "stats", "analytics", "health", "actions", "system", "reports"])
 
     # API Gateway gives up at 30 seconds, so analytics (it may wait for Athena) stays just under
     api_function_timeout = {
@@ -12,6 +12,7 @@ locals {
         health = 3
         actions = 10
         system = 10
+        reports = 10
     }
 
     api_function_env = {
@@ -38,6 +39,10 @@ locals {
             CACHE_TABLE_NAME = aws_dynamodb_table.api_cache.name
             PREFIX = local.prefix
             DLQ_URL = aws_sqs_queue.pipeline_dlq.url
+        }
+        reports = {
+            REPORTS_BUCKET = aws_s3_bucket.reports.bucket
+            CACHE_TABLE_NAME = aws_dynamodb_table.api_cache.name
         }
     }
 }
@@ -244,11 +249,48 @@ resource "aws_lambda_function" "weekly_summary" {
             ATHENA_OUTPUT_LOCATION = "s3://${aws_s3_bucket.athena_results.bucket}/"
             ATHENA_WORKGROUP = aws_athena_workgroup.this.name
             BEDROCK_MODEL_ID = var.bedrock_model_id
+            REPORTS_BUCKET = aws_s3_bucket.reports.bucket
         }
     }
 
     # The role must be allowed to send to the queue before Lambda validates the configuration
     depends_on = [aws_iam_role_policy.dlq_send]
+}
+
+# Turns report.json into report.pdf with LaTeX. TeX Live is far over the 250 MB limit of a zip package, so this
+# is the one function packaged as a container image (still serverless: it runs only when a report is written).
+# The image is built in AWS by CodeBuild (codebuild.tf), so no Docker is needed on the machine that runs Terraform
+resource "aws_lambda_function" "report_renderer" {
+    function_name = "${local.prefix}-report-renderer"
+    role = aws_iam_role.lambda["report_renderer"].arn
+    package_type = "Image"
+    image_uri = "${aws_ecr_repository.report_renderer.repository_url}:${local.report_renderer_tag}"
+    architectures = ["arm64"]
+    timeout = 120
+    memory_size = 1024
+
+    logging_config {
+        log_format = "Text"
+        log_group = aws_cloudwatch_log_group.lambda["report_renderer"].name
+    }
+
+    # Async invocation (S3 event): an event that fails every attempt is kept in the queue
+    dead_letter_config {
+        target_arn = aws_sqs_queue.pipeline_dlq.arn
+    }
+
+    # The image has to exist in ECR before the function is created or updated
+    depends_on = [aws_iam_role_policy.dlq_send, terraform_data.report_renderer_image]
+}
+
+# S3 may only invoke the function for events of the reports bucket of this account
+resource "aws_lambda_permission" "report_renderer_s3" {
+    statement_id = "AllowReportsBucket"
+    action = "lambda:InvokeFunction"
+    function_name = aws_lambda_function.report_renderer.function_name
+    principal = "s3.amazonaws.com"
+    source_arn = aws_s3_bucket.reports.arn
+    source_account = data.aws_caller_identity.current.account_id
 }
 
 # Daily job: copies each finished day of incidents/ to Parquet and moves the watermark in the api_cache table
@@ -382,6 +424,7 @@ resource "aws_lambda_function_event_invoke_config" "async" {
         baseline_updater = 2
         soar_response = 2
         weekly_summary = 2
+        report_renderer = 2
     }
     function_name = "${local.prefix}-${replace(each.key, "_", "-")}"
     maximum_retry_attempts = each.value
@@ -391,6 +434,7 @@ resource "aws_lambda_function_event_invoke_config" "async" {
         aws_lambda_function.baseline_updater,
         aws_lambda_function.soar_response,
         aws_lambda_function.weekly_summary,
+        aws_lambda_function.report_renderer,
         aws_iam_role_policy.dlq_send
     ]
 }
@@ -424,6 +468,7 @@ resource "aws_lambda_function" "api" {
         aws_iam_role_policy.api_stats,
         aws_iam_role_policy.api_analytics,
         aws_iam_role_policy.api_actions,
-        aws_iam_role_policy.api_system
+        aws_iam_role_policy.api_system,
+        aws_iam_role_policy.api_reports
     ]
 }
