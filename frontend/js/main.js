@@ -94,7 +94,13 @@ const ctx = {
     days: () => app.days,
     // An incident opens as a page of its own; the browser's back button returns to where the user was
     openIncident: (severity, timestamp) => { window.location.hash = "#/incidents/" + encodeURIComponent(severity) + "/" + encodeURIComponent(timestamp); },
-    canGoBack: () => app.visited > 1
+    canGoBack: () => app.visited > 1,
+    // Display only, to show or hide the buttons. The API checks the group again on every write
+    isAdmin: () => {
+        if (isMock()) return true;
+        const groups = auth.claims().groups;
+        return Array.isArray(groups) && groups.includes("admin");
+    }
 };
 
 async function showRoute(firstLoad) {

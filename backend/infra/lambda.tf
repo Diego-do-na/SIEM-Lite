@@ -2,7 +2,7 @@ locals {
     runtime = "python3.14"
     functions_with_shared = toset(["detection", "baseline_updater", "incident_consolidator", "weekly_summary"])
     functions_standalone = toset(["incident_exporter", "soar_response", "compaction"])
-    functions_api = toset(["incidents", "stats", "analytics", "health"])
+    functions_api = toset(["incidents", "stats", "analytics", "health", "actions"])
 
     # API Gateway gives up at 30 seconds, so analytics (it may wait for Athena) stays just under
     api_function_timeout = {
@@ -10,6 +10,7 @@ locals {
         stats = 10
         analytics = 29
         health = 3
+        actions = 10
     }
 
     api_function_env = {
@@ -29,6 +30,9 @@ locals {
             ATHENA_WORKGROUP = aws_athena_workgroup.this.name
         }
         health = {}
+        actions = {
+            INCIDENT_TABLE_NAME = aws_dynamodb_table.incident_reports.name
+        }
     }
 }
 
@@ -412,6 +416,7 @@ resource "aws_lambda_function" "api" {
     depends_on = [
         aws_iam_role_policy.api_incidents,
         aws_iam_role_policy.api_stats,
-        aws_iam_role_policy.api_analytics
+        aws_iam_role_policy.api_analytics,
+        aws_iam_role_policy.api_actions
     ]
 }

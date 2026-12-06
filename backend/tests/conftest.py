@@ -89,3 +89,25 @@ def make_table(name, hash_key, range_key, range_type='S'):
 @pytest.fixture
 def tracker(aws):
     return make_table(os.environ['THRESHOLD_TABLE_NAME'], 'userIdentity', 'sourceIPAddress')
+
+
+@pytest.fixture
+def incident_table():
+    with mock_aws():
+        dynamodb = boto3.resource('dynamodb')
+        table = dynamodb.create_table(
+            TableName=os.environ['INCIDENT_TABLE_NAME'],
+            KeySchema=[{'AttributeName': 'severity', 'KeyType': 'HASH'}, {'AttributeName': 'timestamp', 'KeyType': 'RANGE'}],
+            AttributeDefinitions=[{'AttributeName': 'severity', 'AttributeType': 'S'}, {'AttributeName': 'timestamp', 'AttributeType': 'N'}],
+            BillingMode='PAY_PER_REQUEST',
+        )
+        table.put_item(Item={
+            'severity': 'HIGH', 'timestamp': 1700000000, 'incidentId': 'inc-1', 'globalScore': 450,
+            'sourceIPAddress': '203.0.113.9', 'userIdentity': 'arn:aws:iam::123456789012:user/alice',
+        })
+        table.put_item(Item={
+            'severity': 'LOW', 'timestamp': 1700000100, 'incidentId': 'inc-2', 'globalScore': 40,
+            'sourceIPAddress': '203.0.113.10', 'userIdentity': 'arn:aws:iam::123456789012:user/bob',
+            'status': 'closed',
+        })
+        yield table

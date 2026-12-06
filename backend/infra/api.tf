@@ -9,6 +9,7 @@ locals {
         "GET /incidents/{severity}/{timestamp}" = "incidents"
         "GET /stats" = "stats"
         "GET /analytics/{report}" = "analytics"
+        "POST /incidents/{severity}/{timestamp}/status" = "actions"
     }
 }
 
@@ -18,7 +19,7 @@ resource "aws_apigatewayv2_api" "this" {
 
     cors_configuration {
         allow_origins = local.dashboard_origins
-        allow_methods = ["GET", "OPTIONS"]
+        allow_methods = ["GET", "POST", "OPTIONS"]
         allow_headers = ["authorization", "content-type"]
         max_age = 3600
     }

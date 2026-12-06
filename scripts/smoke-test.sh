@@ -49,5 +49,17 @@ check "GET /analytics/top-ips bad days"    400 "$(code -H "Authorization: Bearer
 check "GET /analytics/unknown"             404 "$(code -H "Authorization: Bearer $TOKEN" "$API/analytics/unknown")"
 check "GET /analytics/top-ips (empty ok)"  200 "$(code -H "Authorization: Bearer $TOKEN" "$API/analytics/top-ips?days=7")"
 echo "  $(cat /tmp/smoke_body)"
+
+# Status change (admin only). Never touches a real incident: the timestamp does not exist.
+STATUS_PATH="$API/incidents/HIGH/1/status"
+check "POST status without token"          401 "$(code -X POST -H 'Content-Type: application/json' -d '{"status":"closed"}' "$STATUS_PATH")"
+# The smoke user's group decides: 404 for an admin (incident not found), 403 for anyone else
+POST_CODE="$(code -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"status":"closed"}' "$STATUS_PATH")"
+if [ "$POST_CODE" = "404" ] || [ "$POST_CODE" = "403" ]; then echo "PASS  POST status on a missing incident ($POST_CODE: 404 admin, 403 viewer)"; else echo "FAIL  POST status on a missing incident (expected 404 or 403, got $POST_CODE)"; FAILED=1; fi
+echo "  $(cat /tmp/smoke_body)"
+if [ "$POST_CODE" = "404" ]; then
+  check "POST status with unknown field"  400 "$(code -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"status":"closed","severity":"LOW"}' "$STATUS_PATH")"
+  check "POST status with bad value"      400 "$(code -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"status":"done"}' "$STATUS_PATH")"
+fi
 rm -f /tmp/smoke_body
 exit $FAILED

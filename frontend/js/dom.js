@@ -180,6 +180,15 @@ export function sevBadge(sev) {
     return el("span", { class: "sev", vars: { "--c": "var(--sev-" + sevClass(sev) + ", var(--text-3))" }, text: sev.charAt(0) + sev.slice(1).toLowerCase() });
 }
 
+// Workflow state of an incident (the API treats a missing status as open)
+export const STATUSES = ["open", "acknowledged", "closed"];
+const STATUS_LABELS = { open: "Open", acknowledged: "Acknowledged", closed: "Closed" };
+export const statusLabel = (status) => STATUS_LABELS[status] || STATUS_LABELS.open;
+export function statusBadge(status) {
+    const known = STATUSES.includes(status) ? status : "open";
+    return el("span", { class: "status status-" + known, text: statusLabel(known) });
+}
+
 // Scores are open-ended; these are the detection thresholds (LOW >= 1, MEDIUM >= 200, HIGH >= 400, CRITICAL >= 600)
 export function sevOfScore(score) {
     return score >= 600 ? "CRITICAL" : score >= 400 ? "HIGH" : score >= 200 ? "MEDIUM" : "LOW";

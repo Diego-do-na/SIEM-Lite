@@ -7,7 +7,8 @@ roles per Lambda, KMS, SOAR boundaries) is covered in the README.
 
 The API is public by nature: API Gateway exposes a URL on the internet, and so would any desktop client.
 The question is not "can it be reached" but "what can a stranger do with it". Design goal: nothing without a
-valid token, and nothing destructive even with one (the API is read-only in 1.0).
+valid token, and nothing destructive even with one. Since 1.2 there is one write, the incident status
+(see [the write path](#the-write-path-incident-status)); it cannot delete or alter evidence.
 
 | Threat | Mitigation |
 |---|---|
@@ -19,12 +20,32 @@ valid token, and nothing destructive even with one (the API is read-only in 1.0)
 | DoS / cost abuse | Stage throttling 10 rps / burst 20; Athena per-query cutoff of 1 GiB; cache with 60 s floor; Lambda timeouts (3–29 s) and 128 MB |
 | Brute force on login | Cognito hosted UI with its built-in throttling and password policy (12 chars) |
 | Information leak in errors | 500 responses return only a `requestId`; details go to CloudWatch via `logger.exception` |
-| Over-privileged functions | One IAM role per Lambda. `api_incidents`: Query/GetItem on one table. `api_stats`: Query + cache Get/Put. `api_analytics`: Athena on one workgroup, Glue read, S3 read on processed bucket, S3 write on the Athena results bucket only. `compaction`: Athena on the same workgroup, Glue read on the two incident tables, S3 read on `incidents/`, S3 write and delete on `parquet/` only, and Get/Update on the cache table |
+| Over-privileged functions | One IAM role per Lambda. `api_actions` (the only writer): `dynamodb:UpdateItem` on the incidents table, nothing else. `api_incidents`: Query/GetItem on one table. `api_stats`: Query + cache Get/Put. `api_analytics`: Athena on one workgroup, Glue read, S3 read on processed bucket, S3 write on the Athena results bucket only. `compaction`: Athena on the same workgroup, Glue read on the two incident tables, S3 read on `incidents/`, S3 write and delete on `parquet/` only, and Get/Update on the cache table |
 | Wrong-origin browser calls | CORS restricted to `dashboard_origins` (not `*`) |
 
 Two layers on purpose: **token validation** answers "who are you" and lives in API Gateway;
 **input validation** answers "is what you sent safe" and lives in the code. A valid user can still send
 hostile input, and a bug in one layer should not become a vulnerability.
+
+## The write path: incident status
+
+`POST /incidents/{severity}/{timestamp}/status` is the only route that changes data. What could go wrong, and
+what stops it:
+
+| Threat | Mitigation |
+|---|---|
+| A viewer (or any signed-in user) changes a status | API Gateway only checks the token. The `api_actions` Lambda reads `cognito:groups` from the validated claims and returns 403 unless `admin` is in it, before it looks at the path or the body. The claim is parsed as a list or as the string API Gateway produces (`[admin viewer]`) and compared by exact group name, so `superadmin` does not match. A viewer also learns nothing about whether an incident exists (403, not 404) |
+| Forged claims | The claims come from `requestContext.authorizer.jwt`, which API Gateway fills after validating the signature. The Lambda never reads the `Authorization` header or the body for identity |
+| Writing other attributes (score, severity, response, insights) | The body accepts only `status` and `note`; any other field is a 400. The `UpdateExpression` is fixed and sets four attributes (`status`, `statusUpdatedAt`, `statusUpdatedBy`, `statusHistory`); no request value reaches an attribute name or the expression text |
+| Creating junk items or overwriting an incident | The role has no `PutItem`, and the update has `ConditionExpression attribute_exists(incidentId)`, so a wrong key is a 404 instead of a new nearly empty item |
+| Oversized or hostile input | Body at most 4 KiB, note at most 500 characters, `status` allow-listed, path values validated with the same helper as the detail route. The dashboard renders notes and authors with `textContent` |
+| Someone denies having changed a status | Every change appends `{status, at, by, note}` to `statusHistory` inside the incident item, and `statusUpdatedBy` keeps the last author. `by` is the e-mail claim if present, else the Cognito username (the access token carries the username, not the e-mail), else the `sub`. The Lambda refuses to write if it cannot identify the caller |
+| Tampering with the trail itself | The history is written by the API only, but an IAM principal with write access to the table (for example the account administrator) could edit it. There is no CloudTrail data-event logging of DynamoDB item writes in this project (data events are not enabled, to keep the cost down), so the item is the only record and it is **not tamper-proof**. Point-in-time recovery is on, which gives you earlier versions of the table. Treat the trail as an operational record, not as forensic evidence |
+| CSRF on the write | Same reasoning as the reads: the token is a `Bearer` header set by the page's JavaScript, no cookie, so a third-party page cannot make the browser send it |
+| Lost updates | Two admins changing the same incident at once both succeed and both appear in the history, in the order DynamoDB applied them (`list_append` is atomic). There is no "expected previous status" check; the history shows what happened |
+
+The dashboard hides the buttons from viewers by reading the groups of the access token. That is cosmetic: the
+check that counts is the one in the Lambda.
 
 ## Authentication
 
@@ -42,6 +63,7 @@ hostile input, and a bug in one layer should not become a vulnerability.
   to be validated on AWS.
 - Logs: the Lambda log groups are kept `log_retention_days` (default 30) with the AWS managed encryption. They hold
   error types and counts, not user data. A longer retention for audit purposes is a variable change.
+- With a write path, an admin account without MFA matters more: turn MFA on first.
 
 ## Frontend hosting
 

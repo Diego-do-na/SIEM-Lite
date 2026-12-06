@@ -3,7 +3,7 @@
 // Everything shown comes from the incident record; nothing is inferred beyond the tables in js/mitre.js.
 
 import * as data from "../data.js";
-import { el, svg, icon, ICONS, sevBadge, sevClass, sevOfScore, SEVERITIES, techName, userShort, accountOf, shortDate, clock, fmtDuration, fmtNum, countUp, plural, isCorrelated } from "../dom.js";
+import { el, svg, icon, ICONS, sevBadge, statusBadge, statusLabel, sevClass, sevOfScore, SEVERITIES, techName, userShort, accountOf, shortDate, clock, fmtDuration, fmtNum, countUp, plural, isCorrelated } from "../dom.js";
 import { entityLink } from "../links.js";
 import { actionInfo, tacticOf, sequenceInfo } from "../mitre.js";
 import { techChip } from "./ui.js";
@@ -256,7 +256,81 @@ function attack(item) {
     ])))]);
 }
 
-function render(item) {
+// Workflow state. Everyone sees the status and its history; the buttons are for admins only. This is display:
+// the API checks the group on every change, so a viewer who forces the call gets a 403
+const NEXT_STEPS = {
+    open: [["acknowledged", "Acknowledge", true], ["closed", "Close", false]],
+    acknowledged: [["closed", "Close", true], ["open", "Reopen", false]],
+    closed: [["open", "Reopen", true]]
+};
+
+function statusPanel(item, ctx) {
+    const root = el("section", { class: "card panel inc-block inc-status" });
+    const note = el("textarea", { class: "status-note", rows: "2", maxlength: "500", name: "note", "aria-label": "Note for this change (optional)", placeholder: "Note (optional, up to 500 characters)" });
+    const message = el("p", { class: "status-msg", role: "status" });
+    let busy = false;
+
+    async function change(next, buttons) {
+        if (busy) return;
+        busy = true;
+        buttons.forEach((b) => { b.disabled = true; });
+        message.className = "status-msg";
+        message.textContent = "Saving...";
+        try {
+            const res = await data.setStatus(item.severity, item.timestamp, next, note.value.trim());
+            item.status = res.status;
+            item.statusUpdatedAt = res.statusUpdatedAt;
+            item.statusUpdatedBy = res.statusUpdatedBy;
+            item.statusHistory = res.statusHistory;
+            note.value = "";
+            busy = false;
+            draw("Status changed to " + statusLabel(res.status).toLowerCase() + ".");
+        } catch (err) {
+            busy = false;
+            buttons.forEach((b) => { b.disabled = false; });
+            message.className = "status-msg bad";
+            message.textContent = err && err.status === 403 ? "Only admins can change the status of an incident."
+                : err && err.status === 404 ? "This incident no longer exists."
+                    : "Could not change the status. " + (err && err.message ? err.message : "");
+        }
+    }
+
+    function history() {
+        const rows = (item.statusHistory || []).slice().reverse();
+        if (!rows.length) return el("p", { class: "muted", text: "No changes yet. Incidents start open." });
+        return el("ol", { class: "inc-timeline status-history" }, rows.map((h) => el("li", {}, [
+            el("span", { class: "tl-dot" }),
+            el("div", {}, [
+                el("b", { text: statusLabel(h.status) }),
+                el("small", { text: [h.by, shortDate(new Date(Number(h.at) * 1000)) + " · " + clock(h.at) + " UTC"].filter(Boolean).join(" · ") }),
+                h.note ? el("small", { class: "status-note-text", text: h.note }) : null
+            ])
+        ])));
+    }
+
+    function draw(done) {
+        const current = item.status || "open";
+        const kids = [
+            el("header", { class: "panel-head" }, [el("div", {}, [el("h2", { text: "Status" }), el("p", { class: "sub", text: "Who is handling this incident" })])]),
+            el("div", { class: "status-now" }, [statusBadge(current)])
+        ];
+        if (ctx.isAdmin()) {
+            const buttons = (NEXT_STEPS[current] || NEXT_STEPS.open).map(([next, label, primary]) =>
+                el("button", { class: "btn small" + (primary ? " btn-primary" : ""), type: "button", text: label }));
+            buttons.forEach((b, i) => b.addEventListener("click", () => change(NEXT_STEPS[current][i][0], buttons)));
+            kids.push(el("label", { class: "field" }, ["Note", note]), el("div", { class: "status-actions" }, buttons));
+        }
+        message.className = "status-msg";
+        message.textContent = done || "";
+        kids.push(message, history());
+        root.replaceChildren(...kids);
+    }
+
+    draw();
+    return root;
+}
+
+function render(item, ctx) {
     const rows = actionRows(item);
     const defensive = item.defensiveActions || [];
     const ok = defensive.filter((a) => a.success);
@@ -265,7 +339,7 @@ function render(item) {
         hero(item, rows, ok, failed),
         el("div", { class: "inc-layout" }, [
             el("div", { class: "inc-main" }, [happened(item, rows), breakdown(item, rows), triage(item)]),
-            el("aside", { class: "inc-side" }, [response(item, rows), sourceIps(item), attack(item), timeline(item), details(item, rows)])
+            el("aside", { class: "inc-side" }, [statusPanel(item, ctx), response(item, rows), sourceIps(item), attack(item), timeline(item), details(item, rows)])
         ])
     ];
 }
@@ -296,7 +370,7 @@ export function mount(root, ctx) {
             if (SEVERITIES.indexOf(item.severity) === -1) item.severity = sevOfScore(Number(item.globalScore));
             root.replaceChildren(head(copyButton(item.incidentId || "", "Copy ID")), body);
             document.title = item.severity.charAt(0) + item.severity.slice(1).toLowerCase() + " incident · SIEM Lite";
-            body.replaceChildren(...render(item));
+            body.replaceChildren(...render(item, ctx));
         } catch (err) {
             if (mine !== run) return;
             const missing = err && err.status === 404;

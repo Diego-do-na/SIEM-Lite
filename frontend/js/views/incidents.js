@@ -2,7 +2,7 @@
 // the API validates them again, this form only makes the common cases easy.
 
 import * as data from "../data.js";
-import { el, icon, ICONS, fmtNum } from "../dom.js";
+import { el, icon, ICONS, fmtNum, STATUSES, statusLabel } from "../dom.js";
 import { pageHead, incidentTable } from "./ui.js";
 
 const dayStart = (value) => Math.floor(new Date(value + "T00:00:00Z").getTime() / 1000);
@@ -17,6 +17,7 @@ export function mount(root, ctx) {
     // The arrow is an icon of our own: the native one sits against the border and cannot be moved
     const select = (control) => el("span", { class: "select-wrap" }, [control, icon(ICONS.chevronDown)]);
     const severity = el("select", { name: "severity" }, [["", "All"], ["CRITICAL", "Critical"], ["HIGH", "High"], ["MEDIUM", "Medium"], ["LOW", "Low"]].map(([v, t]) => el("option", { value: v, text: t })));
+    const status = el("select", { name: "status" }, [["", "All"], ...STATUSES.map((s) => [s, statusLabel(s)])].map(([v, t]) => el("option", { value: v, text: t })));
     const from = el("input", { type: "date", name: "from" });
     const to = el("input", { type: "date", name: "to" });
     const ip = el("input", { type: "text", name: "ip", maxlength: "64", placeholder: "203.0.113." });
@@ -26,7 +27,7 @@ export function mount(root, ctx) {
     const summary = el("span", { class: "summary", text: "No filters applied" });
     const toggle = el("button", { class: "filters-head", type: "button", "aria-expanded": "true", "aria-controls": "filters-body" }, [icon(ICONS.filter), el("b", { text: "Filters" }), summary, icon(ICONS.chevronDown)]);
     const form = el("form", { class: "filters-body", id: "filters-body" }, [
-        el("div", { class: "filters-grid" }, [field("Severity", select(severity)), field("From", from), field("To", to), field("Source IP", ip), field("IAM user", user), field("Technique", technique)]),
+        el("div", { class: "filters-grid" }, [field("Severity", select(severity)), field("Status", select(status)), field("From", from), field("To", to), field("Source IP", ip), field("IAM user", user), field("Technique", technique)]),
         el("div", { class: "filters-actions" }, [
             el("button", { class: "btn btn-primary", type: "submit", text: "Search" }),
             el("button", { class: "btn", type: "button", id: "reset", text: "Clear" })
@@ -47,17 +48,18 @@ export function mount(root, ctx) {
 
     // Links such as #/incidents?technique=T1485 arrive with filters already set
     const fromLink = ctx.query || new URLSearchParams();
-    [["severity", severity], ["technique", technique], ["user", user], ["ip", ip]].forEach(([name, input]) => {
+    [["severity", severity], ["status", status], ["technique", technique], ["user", user], ["ip", ip]].forEach(([name, input]) => {
         const v = fromLink.get(name);
-        if (v) input.value = name === "severity" ? v.toUpperCase() : v.slice(0, 64);
+        if (v) input.value = name === "severity" ? v.toUpperCase() : name === "status" ? v.toLowerCase() : v.slice(0, 64);
     });
     if (severity.value !== (fromLink.get("severity") || "").toUpperCase() && fromLink.get("severity")) severity.value = "";
+    if (status.value !== (fromLink.get("status") || "").toLowerCase() && fromLink.get("status")) status.value = "";
 
     // What the list on screen was asked with. Typing in the form changes nothing until Search is pressed,
     // and the automatic refresh keeps using these, not whatever is half typed
     function snapshot() {
         const p = new URLSearchParams({ limit: "25" });
-        [["severity", severity], ["ip", ip], ["user", user], ["technique", technique]].forEach(([name, input]) => {
+        [["severity", severity], ["status", status], ["ip", ip], ["user", user], ["technique", technique]].forEach(([name, input]) => {
             const v = input.value.trim();
             if (v) p.set(name, v);
         });
@@ -68,7 +70,7 @@ export function mount(root, ctx) {
     let applied = snapshot();
 
     function activeCount() {
-        return [severity, from, to, ip, user, technique].filter((i) => i.value.trim()).length;
+        return [severity, status, from, to, ip, user, technique].filter((i) => i.value.trim()).length;
     }
 
     // append: next page. soft: the automatic refresh, which keeps the rows on screen and highlights new ones
@@ -103,7 +105,7 @@ export function mount(root, ctx) {
                 pages = 0;
             }
             if (!append && !res.items.length) {
-                table.empty(applied.has("severity") || applied.has("ip") || applied.has("user") || applied.has("technique") || applied.has("from") || applied.has("to") ? "No incidents match these filters" : "No incidents yet");
+                table.empty(applied.has("severity") || applied.has("status") || applied.has("ip") || applied.has("user") || applied.has("technique") || applied.has("from") || applied.has("to") ? "No incidents match these filters" : "No incidents yet");
             } else {
                 table.setRows(res.items, append, soft);
             }

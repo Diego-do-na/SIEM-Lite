@@ -1,7 +1,7 @@
 // Shared building blocks for the views: cards with loading, error and empty states,
 // and the incident table used by Overview and Incidents.
 
-import { el, icon, ICONS, sevBadge, sevClass, relTime, relTimeShort, fullDate, userShort, isCorrelated, plural, techName, attachTip, fmtNum } from "../dom.js";
+import { el, icon, ICONS, sevBadge, statusBadge, sevClass, relTime, relTimeShort, fullDate, userShort, isCorrelated, plural, techName, attachTip, fmtNum } from "../dom.js";
 import { emptyBlock } from "../charts.js";
 import { openFocus, closeFocus } from "../focus.js";
 import { explainView } from "../explain.js";
@@ -99,7 +99,7 @@ function techniqueChips(list) {
 }
 
 const COLUMNS = [
-    ["Severity", ""], ["Time", ""], ["IAM user", ""], ["Source IP", "hide-md"], ["Score", ""], ["MITRE technique", "hide-sm"], ["Automated response", "hide-md"], ["", "hide-sm"]
+    ["Severity", ""], ["Time", ""], ["IAM user", ""], ["Source IP", "hide-md"], ["Score", ""], ["Status", ""], ["MITRE technique", "hide-sm"], ["Automated response", "hide-md"], ["", "hide-sm"]
 ];
 
 export function incidentTable({ onOpen }) {
@@ -131,6 +131,7 @@ export function incidentTable({ onOpen }) {
             el("td", { class: "who-cell" }, [el("b", {}, [entityLink("user", userShort(item.userIdentity), { mono: false })]), technique ? el("small", { text: technique }) : null]),
             el("td", { class: "hide-md" }, [isCorrelated(item) ? el("span", { class: "muted", text: plural((item.sourceIPs || []).length, "IP") }) : item.sourceIPAddress ? entityLink("ip", item.sourceIPAddress) : null]),
             el("td", {}, [el("span", { class: "score", text: fmtNum(item.globalScore) })]),
+            el("td", {}, [statusBadge(item.status)]),
             el("td", { class: "hide-sm" }, techniqueChips(item.mitreTechniques)),
             el("td", { class: "hide-md" }, [responseCell(item)]),
             el("td", { class: "chev hide-sm" }, [icon(ICONS.chevronRight)])
