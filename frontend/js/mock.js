@@ -350,6 +350,25 @@ function changeStatus(found, body) {
     return { status: found.status, statusUpdatedAt: at, statusUpdatedBy: "demo", statusHistory: found.statusHistory.map((h) => ({ ...h })) };
 }
 
+// One alarm firing and one pipeline function with errors, so the demo shows the interesting states of the Settings page
+function systemHealth(now) {
+    const names = ["api-5xx", "api-4xx", "incidents-lambda-errors", "stats-lambda-errors", "analytics-lambda-errors", "actions-lambda-errors", "system-lambda-errors",
+        "detection-pipeline-errors", "baseline-updater-pipeline-errors", "incident-consolidator-pipeline-errors", "incident-exporter-pipeline-errors", "soar-response-pipeline-errors",
+        "compaction-errors", "pipeline-dlq-not-empty"];
+    const firing = "incident-exporter-pipeline-errors";
+    const alarms = names.map((n) => (n === firing
+        ? { name: "siem-lite-dev-" + n, state: "ALARM", reason: "Threshold Crossed: 1 datapoint [2.0 (" + new Date(now * 1000).toISOString().slice(0, 16) + ")] was greater than or equal to the threshold (1.0).", updatedAt: now - 1260 }
+        : { name: "siem-lite-dev-" + n, state: "OK", reason: "Threshold not crossed", updatedAt: now - 86400 * 2 }));
+    const watermark = new Date((now - 86400 * 2) * 1000).toISOString().slice(0, 10);
+    return {
+        generatedAt: now, cached: false,
+        alarms: { counts: { OK: names.length - 1, ALARM: 1, INSUFFICIENT_DATA: 0 }, alarms: alarms.sort((a, b) => (a.state === "ALARM" ? -1 : b.state === "ALARM" ? 1 : 0)) },
+        dlq: { messages: 0 },
+        pipelineErrors24h: { detection: 0, baseline_updater: 0, incident_consolidator: 0, incident_exporter: 2, soar_response: 0 },
+        compaction: { watermark, daysBehind: 1 }
+    };
+}
+
 export async function handle(path, { method = "GET", body } = {}) {
     await sleep(120 + Math.random() * 220);
     const url = new URL(path, "http://demo.local");
@@ -357,6 +376,10 @@ export async function handle(path, { method = "GET", body } = {}) {
     const now = Math.floor(Date.now() / 1000);
 
     if (parts[0] === "health") return { status: "ok", time: now };
+    if (parts[0] === "system" && parts[1] === "health") {
+        if (mode === "error") throw new ApiError("Could not read the system health", 500);
+        return systemHealth(now);
+    }
     if (parts[0] === "stats") {
         return {
             generatedAt: now, lastIncidentAt: incidents.length ? incidents[0].timestamp : null, cached: false,

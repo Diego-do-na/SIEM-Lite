@@ -18,7 +18,7 @@ const ROUTES = [
     { id: "entity", label: "Entities", icon: ICONS.globe, range: false, nav: false, load: () => import("./views/entity.js") },
     { id: "response", label: "Response", icon: ICONS.shieldCheck, range: true, load: () => import("./views/response.js") },
     { id: "reports", label: "Reports", icon: ICONS.reports, range: false, soon: true, load: () => import("./views/reports.js") },
-    { id: "settings", label: "Settings", icon: ICONS.settings, range: false, soon: true, load: () => import("./views/settings.js") }
+    { id: "settings", label: "Settings", icon: ICONS.settings, range: false, load: () => import("./views/settings.js") }
 ];
 
 const app = {
