@@ -39,7 +39,7 @@ The demo session is an admin, so the status buttons on the incident page work; t
 | `#/entity/ip/<ip>`, `#/entity/user/<name>` | `/incidents` filtered to one address or IAM user (exact match checked in the browser): score over time, techniques, who or what it is tied to, regions, incidents. Reached from Entities or from any IP or user in a table or chart; it is a page of Entities in the menu | live; regions are a preview (see above) |
 | `#/response` | what the response Lambda does on its own (from `js/mitre.js`), mitigation rate by severity and by technique (computed from `/incidents`), what is only alerted, and two previews: ideas for more responses and the recovery-tag ("Protected resources") design | live for the figures; the last two cards are previews |
 | `#/reports`, `#/reports/<id>` | needs a reports endpoint (1.1). The list and each report are separate pages | layout only |
-| `#/settings` | needs richer `/health` and `POST /actions` (1.1) | layout only |
+| `#/settings` | `/system/health`: alarms, dead-letter queue, pipeline errors in 24 hours and Parquet compaction lag; each card shows "Unavailable" on its own if the API could not read that part | live |
 
 ## MITRE ATT&CK
 

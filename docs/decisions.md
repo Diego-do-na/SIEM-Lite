@@ -258,3 +258,22 @@ authorization is still flagged by `CKV_AWS_309` instead of being hidden by a bla
 
 WAF, CMKs, atomic counters, a manual SOAR re-run from the dashboard. See
 [roadmap.md](roadmap.md).
+
+## 21. System health: its own function, a section at a time, cached for a minute
+
+- **Problem.** The Settings page was a placeholder. Someone running the stack needs to see, in the dashboard,
+  whether an alarm is firing, whether events are stuck in the dead-letter queue and whether the Parquet
+  compaction is keeping up.
+- **Decision.** One read-only function (`api_system`, `GET /system/health`) that makes four independent AWS calls
+  (`DescribeAlarms`, `GetQueueAttributes`, one `GetMetricData`, one `GetItem` for the watermark). Each section
+  that fails is returned as `{ "error": "unavailable" }` and the rest still arrives. The whole answer is cached
+  60 seconds in `api_cache`, and an answer with a failed section is not cached.
+- **Why a separate function.** `cloudwatch:GetMetricData` does not support resource-level permissions, so its
+  statement has to use `"*"` (Checkov does not flag it). Putting it in a role of its own keeps that wildcard away from every other function, and the role can
+  do nothing else beyond reading the alarms and queue of this stack and one cache item.
+- **Why per-section errors.** The page is most useful when something is wrong, which is also when an AWS call is
+  most likely to fail. One failing call must not blank the page.
+- **Trade-offs.** The age of the oldest message in the dead-letter queue is not shown (it is a metric, one more
+  call). The numbers can be a minute old. The alarm list is built from the name prefix, so an alarm created by
+  hand with the same prefix also shows up.
+- **Cost.** One set of calls per minute at most while someone is looking; cents per month.

@@ -98,6 +98,8 @@ export const entity = (kind, value) => memoized("entity:" + kind + ":" + value, 
 
 export const health = () => api("/health", { auth: false });
 export const stats = () => api("/stats");
+// Not memoized: it does not depend on the incidents, and the API already keeps it for a minute
+export const systemHealth = () => api("/system/health");
 
 export function incidents(params) {
     return api("/incidents?" + params.toString());

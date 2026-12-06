@@ -494,10 +494,26 @@ a:hover { text-decoration: underline; }
 .report-row .lines .bar.s { width: 30%; }
 .report-row .go { color: var(--text-3); transition: transform .15s, color .15s; }
 .report-row:hover .go { transform: translateX(3px); color: var(--accent); }
-.health-card { display: grid; gap: 8px; }
-.health-card .name { font-weight: 600; }
 .pill { display: inline-flex; width: fit-content; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 999px; background: var(--card-2); border: 1px solid var(--border-strong); color: var(--text-3); font-size: 12px; }
-.actions-row { display: flex; flex-wrap: wrap; gap: 10px; }
+.pill.ok { border-color: var(--good); color: var(--good); }
+.pill.warn { border-color: var(--sev-medium); color: var(--sev-medium); }
+.pill.bad { border-color: var(--bad); color: var(--bad); }
+.hl-list { display: grid; gap: 10px; align-content: start; }
+.hl-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.hl-calm { color: var(--good); font-weight: 500; }
+.hl-head { margin-top: 6px; font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-3); }
+.hl-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.hl-main { display: grid; min-width: 0; }
+.hl-main small { color: var(--text-3); font-size: 12px; }
+.hl-value { font: 500 13.5px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.hl-value.bad { color: var(--bad); font-weight: 600; }
+.hl-value.warn { color: var(--sev-medium); font-weight: 600; }
+.hl-alarm { padding: 10px 12px; border: 1px solid var(--bad); border-radius: 8px; background: var(--card-2); }
+.hl-alarm-head { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.hl-alarm-head b { overflow-wrap: anywhere; font-size: 13px; }
+.hl-alarm small { color: var(--text-3); }
+.hl-alarm p { margin-top: 4px; color: var(--text-2); font-size: 12.5px; overflow-wrap: anywhere; }
+.hl-updated { margin-top: -4px; margin-bottom: 8px; font-size: 12.5px; color: var(--text-3); }
 
 /* ---------- Tooltip ---------- */
 .tip { position: fixed; z-index: 60; pointer-events: none; padding: 6px 9px; border-radius: 7px; background: var(--text); color: var(--page); font-size: 12px; white-space: pre; box-shadow: var(--shadow); }

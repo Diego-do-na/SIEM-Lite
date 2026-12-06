@@ -418,7 +418,8 @@ It checks that `/health` is public, that every other route (including the status
 | **Entities** | Every source IP and IAM user with its incidents, highest score and mitigation rate, plus a map of the AWS regions where calls were made. Each IP and user has its own page. |
 | **Analytics** | Reports computed in Athena (top IPs, techniques, severity trend, score distribution), statistics from the incidents, and the ATT&CK coverage matrix with the tactics that have no rule listed as gaps. |
 | **Response** | A preview of a future "protected resources" view. The backend for it is not built yet. |
-| **Reports, Settings** | Placeholders marked "Soon". |
+| **Settings** | System health: CloudWatch alarms of the stack (the firing ones with their reason), the pipeline dead-letter queue, pipeline errors per function in the last 24 hours, and how far the Parquet compaction is behind. Refreshes with the rest of the dashboard; the API keeps the answer for a minute. |
+| **Reports** | Placeholder marked "Soon". |
 
 Things worth knowing:
 
@@ -537,7 +538,7 @@ backend/
   functions/
     pipeline/    detection, baseline_updater, soar_response,
                  incident_consolidator, incident_exporter, weekly_summary, compaction
-    api/         incidents, stats, analytics, health, actions
+    api/         incidents, stats, analytics, health, actions, system
   shared/        scoring, MITRE map, behavior baseline, API utilities
   tests/         pytest + moto tests of the API handlers
   infra/         Terraform (one file per resource type) + .checkov.yaml
@@ -578,7 +579,7 @@ docs/            architecture, api, security, deployment, testing, decisions, ro
 - **ML-based anomaly detection**, evaluated only once real account activity exists to train and validate against.
 - **PDF weekly reports** from a LaTeX template compiled in a container-image Lambda.
 
-**1.2 (done, to be validated on AWS):** incident status workflow (acknowledge, close, reopen), admin only, with an audit trail in the incident. Status is operational, so the analytics export is unchanged.
+**1.2 (done, to be validated on AWS):** incident status workflow (acknowledge, close, reopen), admin only, with an audit trail in the incident. Status is operational, so the analytics export is unchanged. **System health** in Settings (alarms, dead-letter queue, pipeline errors, compaction lag), to be validated on AWS.
 
 **Later:** multi-account ingestion, more notification channels, tunable rules from the UI.
 

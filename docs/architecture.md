@@ -138,7 +138,7 @@ Parquet, so run backfills when nobody is looking at the dashboard.
 |---|---|
 | Cognito user pool | Users, groups (`admin`, `viewer`), hosted login, Authorization Code + PKCE |
 | API Gateway HTTP API | Routing, CORS, JWT validation, throttling, access logs |
-| 5 Lambdas (`backend/functions/api/*`) | `incidents`, `stats`, `analytics`, `health`, and `actions` (the only writer: incident status, admin group); shared helpers in `backend/shared/api_utils.py` |
+| 6 Lambdas (`backend/functions/api/*`) | `incidents`, `stats`, `analytics`, `health`, `system` (alarms, dead-letter queue and metrics for the Settings page) and `actions` (the only writer: incident status, admin group); shared helpers in `backend/shared/api_utils.py` |
 | `api_cache` (DynamoDB, TTL) | Cache keyed by report, validated by the version of the data |
 | Athena workgroup | Analytics SQL, `bytes_scanned_cutoff_per_query` = 1 GiB |
 | `frontend/` | Static SPA (vanilla JS, no build step) |
@@ -163,7 +163,7 @@ steady-state cost of polling is four one-item reads.
 backend/
   functions/
     pipeline/      detection, baseline_updater, soar_response, consolidator, incident_exporter, weekly_summary, compaction
-    api/           incidents, stats, analytics, health, actions
+    api/           incidents, stats, analytics, health, actions, system
   shared/          api_utils.py (responses, cursor, cache rule, counts), incident_query.py (JSON/Parquet union by watermark)
   infra/           one .tf per service (api, athena, cognito, dynamodb, glue, iam, lambda, s3, sns, ...)
 frontend/          static dashboard
@@ -181,6 +181,7 @@ Everything is pay-per-use and idle-free; the target is under USD 1 per month at 
 | Parquet compaction (one Lambda run + a few Athena queries per day) | cents per month |
 | Previous design (weekly Glue job + crawler) | about USD 0.3 to 0.5/month, plus stale data |
 | API Gateway, Lambda, DynamoDB on-demand, Cognito | inside or near the free tier at this volume |
+| System health (`DescribeAlarms`, `GetMetricData`, `GetQueueAttributes`) | one set of calls per minute at most (60 s cache); `GetMetricData` is billed per metric requested (USD 0.01 per 1,000), so even constant polling stays at cents |
 | Bedrock | the main variable cost; one call per incident plus one weekly summary |
 
 Guard rails: Athena per-query scan cutoff (1 GiB), API throttling (10 rps, burst 20), cache floor of 60 s,
