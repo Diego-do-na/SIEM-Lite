@@ -17,7 +17,7 @@ for d in "$FROM" "$TO"; do
   [[ "$d" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "bad date: $d" >&2; exit 1; }
 done
 
-REGION="${AWS_REGION:-us-east-2}"
+REGION="${AWS_REGION:-us-west-2}"
 WORKGROUP=$(terraform output -raw athena_workgroup)
 DATABASE=$(terraform output -raw athena_database)
 

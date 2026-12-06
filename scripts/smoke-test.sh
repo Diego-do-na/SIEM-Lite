@@ -10,7 +10,7 @@ export AWS_PAGER=""   # the AWS CLI v2 pager would wait for a key press
 : "${SMOKE_EMAIL:?set SMOKE_EMAIL}"
 : "${SMOKE_PASSWORD:?set SMOKE_PASSWORD}"
 
-REGION="${AWS_REGION:-us-east-2}"
+REGION="${AWS_REGION:-us-west-2}"
 # Never wait on the terminal or on a stuck connection
 awsc() { aws "$@" --cli-connect-timeout 10 --cli-read-timeout 20 </dev/null; }
 API=$(terraform output -raw api_url)

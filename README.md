@@ -441,7 +441,7 @@ Things worth knowing:
 | The dashboard is empty | Normal on a new deployment. Run `scripts/seed-incidents.sh`, or generate real events and wait for the incident to be consolidated (about 15 minutes after the last event). |
 | No alert emails | You did not confirm the SNS subscription, or `enable_event_rules` is `false`, or CloudTrail is not enabled. |
 | `seed-incidents.sh` says `Output "dynamodb_tables" not found` | Run it from `backend/infra`, where the Terraform state is. |
-| Scripts fail with a region or access error | Export `AWS_REGION` to the region you deployed to (the scripts default to `us-east-2`). |
+| Scripts fail with a region or access error | Export `AWS_REGION` to the region you deployed to (the scripts default to `us-west-2`). |
 | After a dashboard change the browser shows the old version | Hard refresh or use a private window. The files are served with `Cache-Control: no-cache`, but a restored tab can keep the old scripts. |
 | `terraform destroy` fails on a bucket | Empty the `raw` and `processed` buckets first (see [Tear it down](#7-tear-it-down)). |
 
