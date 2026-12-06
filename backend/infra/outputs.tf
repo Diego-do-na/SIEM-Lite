@@ -21,6 +21,16 @@ output "s3_buckets" {
     }
 }
 
+output "reports_bucket" {
+    description = "Bucket with the weekly reports (reports/<date>/report.json and report.pdf)"
+    value = aws_s3_bucket.reports.bucket
+}
+
+output "report_renderer_repo" {
+    description = "ECR repository of the report renderer image"
+    value = aws_ecr_repository.report_renderer.repository_url
+}
+
 output "lambda_functions" {
     description = "Lambda function names"
     value = {
@@ -29,6 +39,7 @@ output "lambda_functions" {
         incident_consolidator = aws_lambda_function.incident_consolidator.function_name
         incident_exporter = aws_lambda_function.incident_exporter.function_name
         weekly_summary = aws_lambda_function.weekly_summary.function_name
+        report_renderer = aws_lambda_function.report_renderer.function_name
         compaction = aws_lambda_function.compaction.function_name
         soar_response = aws_lambda_function.soar_response.function_name
     }

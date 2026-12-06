@@ -8,7 +8,7 @@
 set -euo pipefail
 export AWS_PAGER=""   # the AWS CLI v2 pager would wait for a key press
 
-REGION="${AWS_REGION:-us-east-2}"
+REGION="${AWS_REGION:-us-west-2}"
 FROM="${1:-}"
 TO="${2:-}"
 FN=$(terraform output -json lambda_functions | python3 -c 'import json,sys; print(json.load(sys.stdin)["compaction"])')

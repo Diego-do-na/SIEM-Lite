@@ -72,7 +72,7 @@ resource "aws_cloudwatch_metric_alarm" "api_lambda_errors" {
 # Lambda Errors metric never fires for them. They print a PipelineErrors metric instead
 # (CloudWatch Embedded Metric Format, see backend/shared/metrics.py)
 resource "aws_cloudwatch_metric_alarm" "pipeline_errors" {
-    for_each = toset(["detection", "baseline_updater", "incident_consolidator", "incident_exporter", "soar_response"])
+    for_each = toset(["detection", "baseline_updater", "incident_consolidator", "incident_exporter", "soar_response", "weekly_summary"])
     alarm_name = "${local.prefix}-${replace(each.key, "_", "-")}-pipeline-errors"
     alarm_description = "The ${each.key} function caught an error and kept going"
     namespace = "SIEMLite"
@@ -98,6 +98,25 @@ resource "aws_cloudwatch_metric_alarm" "compaction_errors" {
     metric_name = "Errors"
     dimensions = {
         FunctionName = aws_lambda_function.compaction.function_name
+    }
+    statistic = "Sum"
+    period = 86400
+    evaluation_periods = 1
+    threshold = 1
+    comparison_operator = "GreaterThanOrEqualToThreshold"
+    treat_missing_data = "notBreaching"
+    alarm_actions = [aws_sns_topic.ops.arn]
+}
+
+# The renderer re-raises its errors (a failed render is retried twice, then goes to the dead-letter queue), so the
+# built-in Errors metric is the right signal. A week without a PDF should not go unnoticed
+resource "aws_cloudwatch_metric_alarm" "report_renderer_errors" {
+    alarm_name = "${local.prefix}-report-renderer-errors"
+    alarm_description = "The weekly report PDF could not be rendered"
+    namespace = "AWS/Lambda"
+    metric_name = "Errors"
+    dimensions = {
+        FunctionName = aws_lambda_function.report_renderer.function_name
     }
     statistic = "Sum"
     period = 86400

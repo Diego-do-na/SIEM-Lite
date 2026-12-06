@@ -13,6 +13,8 @@ pool (the **access** token, not the ID token).
 | GET | `/analytics/{report}` | JWT | `api_analytics` |
 | POST | `/incidents/{severity}/{timestamp}/status` | JWT + `admin` group | `api_actions` |
 | GET | `/system/health` | JWT (any group) | `api_system` |
+| GET | `/reports` | JWT (any group) | `api_reports` |
+| GET | `/reports/{date}` | JWT (any group) | `api_reports` |
 
 `POST .../status` is the only write in the API. The token proves who you are; the `admin` group is checked
 inside the Lambda.
@@ -202,3 +204,45 @@ State of the stack itself, for the Settings page. Any signed-in user (viewer or 
 
 The SQL is fixed per report. The only interpolated value is `since`, an integer computed in the Lambda;
 nothing from the request reaches the query text.
+
+## `GET /reports`
+
+The weekly reports, newest first, at most 52. Each report is a folder `reports/<date>/` in the reports bucket, where
+`<date>` is the last day of the 7-day window (UTC). A date is listed once its `report.json` exists. Cached for
+60 seconds in `api_cache` (key `reports#list`), so a new PDF can take up to a minute to show as ready.
+
+```json
+{ "generatedAt": 1773126000, "cached": false,
+  "items": [ { "date": "2026-03-10", "hasPdf": true, "periodStart": "2026-03-04", "periodEnd": "2026-03-10",
+               "total": 7, "bySeverity": { "CRITICAL": 0, "HIGH": 2, "MEDIUM": 1, "LOW": 4 } } ] }
+```
+
+`hasPdf` is `false` while the renderer has not written `report.pdf` yet. `total` and `bySeverity` are read from
+`report.json` for the 12 newest reports only; older items carry the date, `hasPdf` and a `periodStart` derived from
+the date.
+
+## `GET /reports/{date}`
+
+`date` must be a real calendar day written `YYYY-MM-DD`; anything else is a 400 (the value ends up in an S3 key).
+Returns the content of `report.json` plus `date`, `hasPdf` and, when the PDF exists, `pdfUrl`: a presigned
+`GET` URL valid for 300 seconds, served with `Content-Disposition: attachment; filename="siem-lite-weekly-<date>.pdf"`.
+The URL is signed with SigV4 against the regional S3 endpoint. The dashboard asks for it when the button is pressed.
+
+```json
+{ "version": 1, "periodStart": "2026-03-04", "periodEnd": "2026-03-10", "generatedAt": "2026-03-10T07:00:03Z",
+  "total": 7, "bySeverity": { "CRITICAL": 0, "HIGH": 2, "MEDIUM": 1, "LOW": 4 },
+  "topIps": [ { "ip": "203.0.113.9", "count": 3 } ],
+  "topTechniques": [ { "id": "T1485", "name": "Data Destruction", "count": 2 } ],
+  "narrative": { "overview": "...", "patterns": "...", "recommendation": "..." },
+  "model": "us.anthropic.claude-sonnet-4-6",
+  "date": "2026-03-10", "hasPdf": true, "pdfUrl": "https://...amazonaws.com/reports/2026-03-10/report.pdf?X-Amz-..." }
+```
+
+| Code | When |
+|---|---|
+| 400 | `date` is not a valid `YYYY-MM-DD` day |
+| 404 | there is no `report.json` for that date |
+
+The role of `api_reports` can read only `reports/*` of the reports bucket (and list with that prefix), so the link
+cannot be used to read anything else. Anyone holding a link can download that PDF until it expires, so treat it
+like a password for 5 minutes.

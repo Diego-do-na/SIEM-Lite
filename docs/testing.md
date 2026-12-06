@@ -30,6 +30,22 @@ quoted); `superadmin` does not match; bad status, unknown field, bad note and ba
 incident gives 404 and creates nothing; the detail and list return `status` (default `open`) and the `status`
 filter works.
 
+The weekly PDF report has three more files:
+
+- `test_weekly_report.py` (weekly summary, Athena and Bedrock stubbed, S3 and SNS from moto): `report.json` has the
+  agreed shape and the right window dates; Bedrock JSON is parsed, also when wrapped in a code fence; plain
+  paragraphs are split when the model ignores the format; markdown is stripped; a Bedrock failure still writes the
+  report and sends the email; a week with no incidents writes an empty report without calling Bedrock; a failed
+  write does not stop the email; the email keeps its subject and ends with the PDF line.
+- `test_api_reports.py`: list (newest first, summary and `hasPdf`, foreign keys ignored, 52 cap, only the 12 newest
+  read, 60 s cache), detail (report plus a presigned URL with SigV4, 300 s and the attachment filename; no link without
+  a PDF; 404), and strict date validation (400).
+- `test_report_renderer.py`: `latex_escape()` cases, placeholder substitution (no placeholder left, no injection
+  from report text, a placeholder written inside the data stays text), only `reports/<date>/report.json` events
+  are rendered, failures are re-raised, and the PDF is written next to the JSON as `application/pdf` (the compiler
+  is replaced). One more test compiles the template with the real `pdflatex`; it is skipped where `pdflatex` is not
+  installed (it is not needed to run the rest).
+
 Earlier, the API functions were also exercised by hand against moto, covering:
 
 - keyset pagination over 30 incidents in 5 pages, including ties on the same second across severities
@@ -99,7 +115,30 @@ Checklist:
    - Check the Analytics card: `Parquet compacted through` is yesterday and `Days behind` is 0 after the daily job.
    - In the Lambda logs of `<prefix>-api-system`, break one permission in a test (for example detach the SQS statement)
      and check that only the Pipeline card shows "Unavailable" and the log line has the error type but no ARN.
-10. `terraform destroy` (the `processed` bucket is not force-destroyed: empty `parquet/` and `incidents/` first).
+10. Weekly PDF report (to be validated on AWS; the handlers and the template are covered by the tests above):
+   1. First `terraform apply`: the output shows the CodeBuild build running (about 5 to 10 minutes) and ends when it
+      succeeds. `aws ecr describe-images --repository-name <prefix>-report-renderer` lists one image whose tag is
+      12 hex characters. Run `terraform apply` again: no build starts (the script says the image is already in ECR).
+   2. From `backend/infra`, run `../../scripts/run-weekly-report.sh`. It prints the key of `report.pdf` (usually within
+      a minute; the first invocation of the image is the slowest). `aws s3 ls s3://<reports bucket>/reports/ --recursive`
+      shows `report.json` and `report.pdf` under the same date.
+   3. Download the PDF (`aws s3 cp`) and check it: A4, the period and generated date, five KPI figures, the three
+      narrative sections, the two tables, and the footer text. No text should be cut off or show raw `\` or `$`.
+   4. The weekly email arrives as plain text, with the same subject as before and a last line "PDF report: available in
+      the dashboard under Reports (<date>)."
+   5. Dashboard, Reports page: the week is listed with its totals and a PDF badge; open it, read the sections, press
+      Download PDF: the browser downloads `siem-lite-weekly-<date>.pdf`. Press it again later than 5 minutes after
+      loading the page: it still works, because the link is requested on every press. A copy of an old link
+      stops working after 5 minutes (HTTP 403).
+   6. API: with a token, `GET /reports` returns the item; `GET /reports/2026-13-01` returns 400; `GET /reports/2001-01-01`
+      returns 404; without a token, 401.
+   7. Failure path: temporarily upload a `reports/2001-01-07/report.json` that is not valid JSON. The renderer fails,
+      retries twice, then the message lands in the dead-letter queue and the `<prefix>-report-renderer-errors` alarm
+      fires (the CloudWatch log has the error type and the last lines of the LaTeX log, no report content beyond
+      that). Delete the test object afterwards.
+   8. CSP: in the browser console, pressing Download PDF shows no Content Security Policy error (it is a navigation
+      to an attachment, not a fetch).
+11. `terraform destroy` (the `processed` bucket is not force-destroyed: empty `parquet/` and `incidents/` first).
 
 ### IP rotation and alert dedupe (to be validated on AWS)
 

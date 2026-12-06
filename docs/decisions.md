@@ -254,10 +254,42 @@ authorization is still flagged by `CKV_AWS_309` instead of being hidden by a bla
 - **Separate function.** The writer is its own Lambda (`api_actions`) with `UpdateItem` only, so the read
   functions stay read-only and a bug in the reads cannot write.
 
-## 20. Alternatives left for later
+## 20. Weekly PDF from a LaTeX template, compiled in a container Lambda built by CodeBuild
 
-WAF, CMKs, atomic counters, a manual SOAR re-run from the dashboard. See
-[roadmap.md](roadmap.md).
+- **Problem.** The weekly summary was only an email. A report that can be kept, shared and read as a document needs
+  a PDF, with a layout that does not depend on what the model writes.
+- **Decision.** The model writes only the words; the layout is a fixed LaTeX template. `weekly_summary` asks Bedrock
+  for JSON (`overview`, `patterns`, `recommendation`), stores `reports/<date>/report.json` in a private reports bucket,
+  and sends the same text email as before with one more line. An S3 event on `report.json` starts `report_renderer`,
+  which fills the template and writes `report.pdf` next to the JSON. The dashboard lists the reports and downloads
+  them through presigned URLs (5 minutes) from `GET /reports` and `GET /reports/{date}`.
+- **Why LaTeX.** The template is plain text in the repository, reviewable in a pull request, and the same data
+  always gives the same page. Bedrock never touches the layout, so a bad answer cannot break the document.
+- **Why a container image.** TeX Live is far beyond the 250 MB unzipped limit of a zip package and cannot be a
+  layer. A container image allows up to 10 GB and is still Lambda: nothing runs until a report is written. The
+  image only installs the base, recommended and font packages the template uses (no `texlive-latex-extra`).
+- **Why CodeBuild.** The owner has no Docker on the machine that runs Terraform. A CodeBuild project builds the image
+  inside AWS, so `terraform apply` needs only Terraform and the AWS CLI. Terraform zips the sources, uploads them,
+  and `scripts/build-report-image.sh` starts the build and waits; the image tag is a hash of the zip, so the build
+  runs only when the sources change, and the Lambda is created after the image exists. Cost: about USD 0.03 per
+  build and about USD 0.05 a month of ECR storage. Privileged mode is required for the Docker daemon and is
+  accepted in Checkov with a written reason.
+- **Why an S3 event and not a direct call.** The weekly function stays fast and small (it already waits for Athena
+  and Bedrock) and does not need to know that a PDF exists. The renderer can be re-run for any report by writing
+  its `report.json` again, and an S3 event is retried and reaches the dead-letter queue like the other async
+  functions. The PDF has another suffix, so writing it does not trigger the function again.
+- **Why the email stays text.** Mail clients and filters handle attachments badly, the PDF may not exist yet when
+  the email goes out, and an attachment would copy the report outside the account for good. The email says the PDF
+  is in the dashboard, where access is authenticated and the link expires.
+- **Safety of the template.** Everything that reaches LaTeX goes through `latex_escape()` (backslash, braces,
+  `$ & # ^ _ % ~`, control characters, and characters outside the font's range become `?`), values are substituted
+  in one pass so inserted text is never scanned for placeholders, and `pdflatex` runs with `-no-shell-escape` and
+  a timeout.
+- **Trade-offs.** A cold start of a 0.5 GB image takes a few seconds more than a zip function, which is fine once a
+  week. The first apply is 5 to 10 minutes longer. The renderer image depends on Debian's TeX Live and on the base
+  image from ECR Public; a change in either is only noticed by a build. The list endpoint reads
+  the summaries of the 12 newest reports only (one small S3 read each) and is cached for 60 seconds. Reports expire
+  after 365 days; they are derived data and can be regenerated for any week still present in the incidents.
 
 ## 21. System health: its own function, a section at a time, cached for a minute
 
@@ -277,3 +309,8 @@ WAF, CMKs, atomic counters, a manual SOAR re-run from the dashboard. See
   call). The numbers can be a minute old. The alarm list is built from the name prefix, so an alarm created by
   hand with the same prefix also shows up.
 - **Cost.** One set of calls per minute at most while someone is looking; cents per month.
+
+## 22. Alternatives left for later
+
+WAF, CMKs, atomic counters, a manual SOAR re-run from the dashboard. See
+[roadmap.md](roadmap.md).

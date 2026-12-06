@@ -2,7 +2,8 @@ locals {
     lambda_roles = toset([
         "detection", "baseline_updater", "incident_consolidator",
         "incident_exporter", "weekly_summary", "soar_response", "compaction",
-        "api_incidents", "api_stats", "api_analytics", "api_health", "api_actions", "api_system"
+        "api_incidents", "api_stats", "api_analytics", "api_health", "api_actions", "api_system", "api_reports",
+        "report_renderer"
     ])
 
     # Glue objects the analytics readers (and the compaction job) may use: the catalog, the database and the two incident tables
@@ -176,6 +177,11 @@ data "aws_iam_policy_document" "weekly_summary" {
         actions = ["bedrock:InvokeModel"]
         resources = local.bedrock_resources
     }
+    statement {
+        # Writes the data of the report; the PDF is written by the renderer, not by this function
+        actions = ["s3:PutObject"]
+        resources = ["${aws_s3_bucket.reports.arn}/reports/*"]
+    }
 }
 
 resource "aws_iam_role_policy" "weekly_summary" {
@@ -265,12 +271,26 @@ resource "aws_iam_role_policy" "soar_response" {
     policy = data.aws_iam_policy_document.soar_response.json
 }
 
+# report_renderer: reads report.json and writes report.pdf next to it, nothing else
+data "aws_iam_policy_document" "report_renderer" {
+    statement {
+        actions = ["s3:GetObject", "s3:PutObject"]
+        resources = ["${aws_s3_bucket.reports.arn}/reports/*"]
+    }
+}
+
+resource "aws_iam_role_policy" "report_renderer" {
+    name = "report-renderer"
+    role = aws_iam_role.lambda["report_renderer"].id
+    policy = data.aws_iam_policy_document.report_renderer.json
+}
+
 # Dead-letter queue: Lambda sends failed async events (destinations, dead_letter_config) and failed stream
 # batches with the role of the function itself. The API functions are synchronous, so they do not get this
 locals {
     dlq_roles = toset([
         "detection", "baseline_updater", "soar_response", "weekly_summary",
-        "incident_consolidator", "incident_exporter", "compaction"
+        "incident_consolidator", "incident_exporter", "compaction", "report_renderer"
     ])
 }
 
@@ -400,8 +420,85 @@ data "aws_iam_policy_document" "api_system" {
     }
 }
 
+# api_reports: lists the report folders, reads report.json and signs the download link of report.pdf.
+# The presigned URL carries the permissions of this role, so GetObject is limited to reports/
+data "aws_iam_policy_document" "api_reports" {
+    statement {
+        actions = ["s3:ListBucket"]
+        resources = [aws_s3_bucket.reports.arn]
+        condition {
+            test = "StringLike"
+            variable = "s3:prefix"
+            values = ["reports/*"]
+        }
+    }
+    statement {
+        actions = ["s3:GetObject"]
+        resources = ["${aws_s3_bucket.reports.arn}/reports/*"]
+    }
+    statement {
+        actions = ["dynamodb:GetItem", "dynamodb:PutItem"]
+        resources = [aws_dynamodb_table.api_cache.arn]
+    }
+}
+
 resource "aws_iam_role_policy" "api_system" {
     name = "api-system"
     role = aws_iam_role.lambda["api_system"].id
     policy = data.aws_iam_policy_document.api_system.json
+}
+
+resource "aws_iam_role_policy" "api_reports" {
+    name = "api-reports"
+    role = aws_iam_role.lambda["api_reports"].id
+    policy = data.aws_iam_policy_document.api_reports.json
+}
+
+# CodeBuild service role for the renderer image: reads the source zip, pushes to its own repository, writes its own logs
+data "aws_iam_policy_document" "codebuild_assume" {
+    statement {
+        actions = ["sts:AssumeRole"]
+        principals {
+            type = "Service"
+            identifiers = ["codebuild.amazonaws.com"]
+        }
+    }
+}
+
+resource "aws_iam_role" "report_image_build" {
+    name = "${local.prefix}-report-image-build"
+    assume_role_policy = data.aws_iam_policy_document.codebuild_assume.json
+}
+
+data "aws_iam_policy_document" "report_image_build" {
+    statement {
+        # GetAuthorizationToken does not support resource-level permissions
+        actions = ["ecr:GetAuthorizationToken"]
+        resources = ["*"]
+    }
+    statement {
+        actions = [
+            "ecr:BatchCheckLayerAvailability", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart",
+            "ecr:CompleteLayerUpload", "ecr:PutImage"
+        ]
+        resources = [aws_ecr_repository.report_renderer.arn]
+    }
+    statement {
+        actions = ["s3:GetObject", "s3:GetObjectVersion"]
+        resources = ["${aws_s3_bucket.reports.arn}/build-src/*"]
+    }
+    statement {
+        actions = ["s3:GetBucketLocation"]
+        resources = [aws_s3_bucket.reports.arn]
+    }
+    statement {
+        actions = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        resources = [aws_cloudwatch_log_group.report_image_build.arn, "${aws_cloudwatch_log_group.report_image_build.arn}:*"]
+    }
+}
+
+resource "aws_iam_role_policy" "report_image_build" {
+    name = "report-image-build"
+    role = aws_iam_role.report_image_build.id
+    policy = data.aws_iam_policy_document.report_image_build.json
 }

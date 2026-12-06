@@ -117,6 +117,10 @@ export function setStatus(severity, timestamp, status, note) {
     return api("/incidents/" + encodeURIComponent(severity) + "/" + encodeURIComponent(timestamp) + "/status", { method: "POST", body });
 }
 
+// Weekly reports. Not memoized: they change once a week, and the download link of one expires after 5 minutes
+export const reports = () => api("/reports");
+export const report = (date) => api("/reports/" + encodeURIComponent(date));
+
 // Totals per severity for the last `n` days and for the `n` days before them (only when the 90 days cover both)
 export function summarize(days90, requested) {
     const n = requested > 0 ? requested : days90.length;

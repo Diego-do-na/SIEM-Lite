@@ -47,6 +47,26 @@ what stops it:
 The dashboard hides the buttons from viewers by reading the groups of the access token. That is cosmetic: the
 check that counts is the one in the Lambda.
 
+## Weekly PDF reports
+
+- **Storage.** The reports bucket (`reports/`, `build-src/`) has all public access blocked, SSE-S3 and a policy that
+  denies non-HTTPS requests. No principal can write `reports/*` except `weekly_summary` (JSON) and `report_renderer`
+  (PDF); `api_reports` can only list with the `reports/` prefix and read `reports/*`.
+- **Downloads.** The browser never gets bucket access. `GET /reports/{date}` (any signed-in group) signs a SigV4 GET URL
+  that expires after 300 seconds, with `Content-Disposition: attachment`. The date is validated strictly before it is
+  used in a key. A leaked link works for at most 5 minutes; anyone who holds it can read that one report. The dashboard
+  follows it by navigation, so `connect-src` in the CSP is unchanged.
+- **Untrusted text in LaTeX.** The narrative comes from a model and the IPs and techniques from event data. Every value
+  goes through `latex_escape()` before it is placed in the template, in a single substitution pass, and `pdflatex`
+  runs with `-no-shell-escape` and a 40-second timeout inside a read-only Lambda (only `/tmp` is writable). Characters
+  outside the font's range are replaced by `?`, so they cannot break compilation.
+- **Logs.** A failed render logs the error type and the last 30 lines of the LaTeX log; those lines can quote a few
+  words of the report. Nothing else from the report is logged.
+- **Build path.** The CodeBuild project runs in privileged mode (needed for Docker). Its role can read only the
+  `build-src/` zip of this repository, push to its own ECR repository and write its own log group. The base image
+  comes from the public ECR mirror and the repository has scan-on-push, immutable tags and AES256 encryption (a CMK
+  is part of the debt for 1.1, like the other buckets).
+
 ## Authentication
 
 - Cognito user pool, `username_attributes = email`, admin-create-only (no self sign-up).

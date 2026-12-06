@@ -34,7 +34,7 @@ skip-check:
   - CKV_AWS_338
   # DEBT for 1.1. S3 access logging: needs a log bucket, and CloudTrail data events are not enabled either
   - CKV_AWS_18
-  # S3 event notifications: nothing consumes them
+  # S3 event notifications: only the reports bucket has one (it starts the renderer), the other buckets have no consumer
   - CKV2_AWS_62
   # CloudTrail to CloudWatch Logs: the trail is optional and the pipeline reads events through EventBridge
   - CKV2_AWS_10

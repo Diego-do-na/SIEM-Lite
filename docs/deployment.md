@@ -5,8 +5,10 @@ Anyone can fork the repository and deploy it into their own AWS account.
 ## Prerequisites
 
 - AWS account and credentials with permission to create the resources (IAM, Lambda, DynamoDB, S3, Glue,
-  Athena, API Gateway, Cognito, SNS, EventBridge, CloudTrail/Config if enabled).
-- Terraform >= 1.5, AWS CLI v2, Python 3.12 (only for local checks).
+  Athena, API Gateway, Cognito, SNS, EventBridge, ECR, CodeBuild, CloudTrail/Config if enabled).
+- Terraform >= 1.5, AWS CLI v2, Python 3.12 (only for local checks). `terraform apply` itself calls the AWS CLI
+  (`scripts/build-report-image.sh`) and needs `bash`, but no Docker: the image of the report renderer is built
+  in AWS by CodeBuild.
 - Amazon Bedrock access to the model in `bedrock_model_id` (default `us.anthropic.claude-sonnet-4-6`),
   enabled in the target region.
 
@@ -16,7 +18,7 @@ Copy `backend/infra/terraform.tfvars.example` to `terraform.tfvars` (git-ignored
 
 | Variable | Default | Notes |
 |---|---|---|
-| `aws_region` | none | e.g. `us-east-2` |
+| `aws_region` | none | e.g. `us-west-2`. The CodeBuild build and the AWS CLI calls of the apply use this region |
 | `alert_email` | none | Receives SNS alerts and becomes the first Cognito admin user |
 | `enable_behavior_baseline` | none | Rule 3 multiplier |
 | `enable_cloudtrail` | `false` | `true` creates the multi-region trail; leave `false` if you already have one |
@@ -50,6 +52,16 @@ about 10 days per run, with analytics falling back to JSON for the days not comp
 It is safe to repeat. Until the watermark exists, every query reads the JSON table only, so nothing breaks if
 you skip this step. After compaction, `../../scripts/measure-athena-scan.sh FROM TO` compares what Athena scans on
 `incidents` and `incidents_parquet` for a range of compacted days.
+
+The first apply also builds the container image of the weekly report renderer. Terraform zips
+`backend/functions/pipeline/report_renderer` and `backend/shared`, uploads the zip to the reports bucket and runs
+`scripts/build-report-image.sh`, which starts a CodeBuild build and waits for it (about 5 to 10 minutes, the
+apply seems stuck on `terraform_data.report_renderer_image` meanwhile; progress lines are printed every 15
+seconds). If the build fails, the script prints the build status and a link to the CloudWatch log, and the apply
+stops before creating the Lambda; fix the cause and apply again. The image tag is a hash of the sources, so later
+applies build again only when the renderer, its template, `Dockerfile` or `backend/shared` change, and the
+script does nothing if the tag is already in ECR. To get a report now (instead of waiting for Sunday 07:00 UTC)
+run `../../scripts/run-weekly-report.sh`.
 
 Outputs used later: `api_url`, `cognito_user_pool_id`, `cognito_client_id`, `cognito_login_url`, `frontend_url`.
 
@@ -119,7 +131,7 @@ it from Athena (database `<prefix>_catalog`, workgroup `<prefix>-workgroup`, tab
 terraform destroy
 ```
 
-The Athena results bucket is removed with its temporary files. The `raw` and `processed` buckets hold
+The Athena results bucket and the reports bucket (reports and build zips, all regenerable) are removed with their files, and the ECR repository with its images. The `raw` and `processed` buckets hold
 incident data and are deliberately not destroyed while they contain objects: empty them first.
 
 ```bash

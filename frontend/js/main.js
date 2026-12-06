@@ -17,7 +17,7 @@ const ROUTES = [
     // The page of one address or user (#/entity/ip/<ip>, #/entity/user/<name>), reached from Entities or from any link on an IP or a user; it has no menu entry of its own
     { id: "entity", label: "Entities", icon: ICONS.globe, range: false, nav: false, load: () => import("./views/entity.js") },
     { id: "response", label: "Response", icon: ICONS.shieldCheck, range: true, load: () => import("./views/response.js") },
-    { id: "reports", label: "Reports", icon: ICONS.reports, range: false, soon: true, load: () => import("./views/reports.js") },
+    { id: "reports", label: "Reports", icon: ICONS.reports, range: false, load: () => import("./views/reports.js") },
     { id: "settings", label: "Settings", icon: ICONS.settings, range: false, load: () => import("./views/settings.js") }
 ];
 
@@ -114,7 +114,7 @@ async function showRoute(firstLoad) {
     renderNav(route);
     const asDetail = Boolean(param && route.detail);
     const entity = route.id === "entity" ? parseEntity(param) : null;
-    $("#crumb").textContent = route.label + (asDetail ? " / Incident" : entity ? " / " + entity.value : "");
+    $("#crumb").textContent = route.label + (asDetail ? " / Incident" : entity ? " / " + entity.value : route.id === "reports" && param ? " / " + param : "");
     $("#params").hidden = !route.range;
     document.title = route.label + " · SIEM Lite";
     const view = $("#view");

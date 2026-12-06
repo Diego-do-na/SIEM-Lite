@@ -5,7 +5,7 @@
 set -euo pipefail
 export AWS_PAGER=""   # the AWS CLI v2 pager would wait for a key press
 
-REGION="${AWS_REGION:-us-east-2}"
+REGION="${AWS_REGION:-us-west-2}"
 TABLE=$(terraform output -json dynamodb_tables | python3 -c 'import json,sys; print(json.load(sys.stdin)["incident_reports"])')
 RAW=$(terraform output -json s3_buckets | python3 -c 'import json,sys; print(json.load(sys.stdin)["raw"])')
 PROCESSED=$(terraform output -json s3_buckets | python3 -c 'import json,sys; print(json.load(sys.stdin)["processed"])')

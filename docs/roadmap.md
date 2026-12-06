@@ -39,12 +39,15 @@ README, and the `v1.0` tag.
   deletion or alteration. Open design questions: tag convention, resource types of the first version, when the
   snapshot is taken (on tagging or periodically), and what to do when the rebuilt resource differs from the original.
   The dashboard's Response page already previews it.
-- Reports in the dashboard (list, view, PDF), behind their own endpoints.
 
 ## 1.2: detection depth and product
 
 Done:
 
+- Weekly PDF reports: Bedrock writes the narrative as JSON, the weekly summary stores `report.json` in a reports
+  bucket, a container-image Lambda (TeX Live, image built by CodeBuild) compiles a LaTeX template into `report.pdf`,
+  and the dashboard's Reports page lists the weeks and downloads the PDF through presigned URLs (decision 20).
+  The email stays plain text. To be validated on AWS.
 - Sequence rules (`sg-open-ingress`, `defense-evasion-chain`, `recon-then-change`) and the action diversity
   bonus on the per-user aggregate item, bounded and once per window, shown in the incident score breakdown
   (decision 18). To be validated on AWS.
