@@ -28,7 +28,7 @@ Copy `backend/infra/terraform.tfvars.example` to `terraform.tfvars` (git-ignored
 | `monthly_budget_usd` | `5` | Account-wide monthly budget; emails `alert_email` at 80% actual and 100% forecast |
 | `enable_cli_auth` | `false` | Tokens via CLI, only for testing with `scripts/smoke-test.sh`. Keep `false` for anything shared |
 | `log_retention_days` | `30` | Retention of the Lambda log groups; must be a value CloudWatch Logs accepts (validated) |
-| `cognito_mfa` | `"OFF"` | `"OFF"`, `"OPTIONAL"` or `"ON"`. `"ON"` makes every user set up an authenticator app at the next sign-in; recommended for shared deployments. With `enable_cli_auth` and MFA `ON`, the admin password flow used by the smoke test may not work (to be validated), so test with `OFF` |
+| `cognito_mfa` | `"OFF"` | `"OFF"`, `"OPTIONAL"` or `"ON"`. `"ON"` makes every user set up an authenticator app at the next sign-in; recommended for shared deployments. With `enable_cli_auth` and MFA `ON`, the admin password flow used by the smoke test may not work (not tested), so test with `OFF` |
 
 ## Deploy
 

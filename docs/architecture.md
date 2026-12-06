@@ -225,7 +225,7 @@ Everything is pay-per-use and idle-free; the target is under USD 1 per month at 
 | Bedrock | the main variable cost; one call per incident plus one weekly summary |
 
 Guard rails: Athena per-query scan cutoff (1 GiB), API throttling (10 rps, burst 20), cache floor of 60 s,
-CloudWatch alarms (API 5XX/4XX, Lambda errors, pipeline errors, dead-letter queue) and an AWS Budget, all emailing `alert_email`.
+18 CloudWatch alarms (API 5XX/4XX, Lambda errors, pipeline errors, compaction, PDF renderer, dead-letter queue) and an AWS Budget, all emailing `alert_email`.
 
 Failure handling of the pipeline:
 

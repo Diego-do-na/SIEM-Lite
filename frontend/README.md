@@ -96,7 +96,7 @@ On the Incidents page, if you already loaded more than the first page the list i
 The four Athena reports come from the API. The rest (activity by weekday and hour, MITRE tactics, mitigation rate,
 top IAM users, duration, techniques by severity and the key figures) is computed in the browser by `js/stats.js` from
 up to 600 recent incidents of the selected range (6 pages of 100, memoized like everything else). When there are more,
-the card says the figures are an estimate. Moving this to Athena is a 1.1 option if the numbers need to be exact.
+the card says the figures are an estimate. Moving this to Athena is a future option if the numbers need to be exact.
 
 The 90-day trend is fetched once and sliced for 7, 30 and 90 days, and everything is memoized by the
 API's `lastIncidentAt`, so switching tabs or ranges does not call the API again until a new incident arrives.
