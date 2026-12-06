@@ -51,7 +51,7 @@ def build_query(report, since, now, watermark=None):
     queries = {
         'top-ips': (
             f'SELECT sourceipaddress AS ip, count(*) AS incidents, max(globalscore) AS max_score '
-            f'FROM {source} AS i WHERE sourceipaddress IS NOT NULL GROUP BY 1 ORDER BY incidents DESC, max_score DESC LIMIT 10'
+            f'FROM {source} AS i WHERE sourceipaddress IS NOT NULL AND sourceipaddress <> \'MULTIPLE\' GROUP BY 1 ORDER BY incidents DESC, max_score DESC LIMIT 10'
         ),
         'mitre-techniques': (
             f'SELECT technique, count(*) AS incidents '

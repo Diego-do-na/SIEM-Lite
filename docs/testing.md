@@ -10,7 +10,27 @@ deliberately failing PR).
 
 ## Lambda logic (local, moto)
 
-The API functions were exercised against moto-mocked DynamoDB, covering:
+Unit tests in `backend/tests/` (pytest, moto, no AWS account needed, fake credentials):
+
+```bash
+pip install pytest moto boto3
+cd backend && python -m pytest tests
+```
+
+They cover the detection Lambda (per-IP and aggregate scores, `sourceIPs`, same increment on both items, Rule 3
+off keeps the per-IP numbers, one SNS alert per severity rank, SOAR invoked for every critical event even when the
+alert is deduplicated; each sequence rule fires once, order matters, diversity tiers, a second evaluation of the
+same snapshot adds nothing, no bonus on per-IP items, bonuses never call SOAR) and the consolidator (an aggregate
+item with one IP and no bonus is skipped, with two IPs it writes a `MULTIPLE` incident, with one IP and bonuses a
+`sequence` incident; Bedrock is replaced by a stub). They are not run in CI yet.
+
+`test_api_actions.py` covers the status endpoint: an admin changes the status and the history grows; a viewer
+gets 403 and nothing is written; groups claim as a list and as strings (`[admin viewer]`, `admin,viewer`,
+quoted); `superadmin` does not match; bad status, unknown field, bad note and bad body give 400; a missing
+incident gives 404 and creates nothing; the detail and list return `status` (default `open`) and the `status`
+filter works.
+
+Earlier, the API functions were also exercised by hand against moto, covering:
 
 - keyset pagination over 30 incidents in 5 pages, including ties on the same second across severities
 - severity, date range, `ip`, `user`, `technique` filters and invalid input (400)
@@ -50,7 +70,59 @@ Checklist:
       time for both tables in your notes (do not expect a large gain at seed volume).
    6. Invoke the weekly summary Lambda and check the report still arrives, as plain text.
    7. Trigger the schedule manually (invoke `<prefix>-compaction` with `{}`) and check the alarm stays quiet.
-8. `terraform destroy` (the `processed` bucket is not force-destroyed: empty `parquet/` and `incidents/` first).
+8. Incident status (1.2, to be validated on AWS; the handler logic is covered by the moto tests above):
+   - As admin, open an incident in the dashboard, press Acknowledge with a note, then Close, then Reopen. The
+     badge and the history update after each press; reload the page and they are still there. In the
+     Incidents list the Status column shows it, and the Status filter finds it.
+   - Sign in as a user in the `viewer` group: the incident page shows the status and the history but no
+     buttons.
+   - From the command line, with the viewer's access token:
+     `curl -i -X POST "$API/incidents/HIGH/<timestamp>/status" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"status":"closed"}'`
+     returns 403. With no token it returns 401. With the admin's token and `{"status":"closed","severity":"LOW"}`
+     it returns 400, and with a timestamp that does not exist it returns 404.
+   - In the DynamoDB console, check that the item has `status`, `statusUpdatedAt`, `statusUpdatedBy` and
+     `statusHistory`, and that its other attributes did not change. Check in the browser's network tab that the
+     preflight (`OPTIONS`) of the POST succeeds.
+   - Check that the Athena reports are unaffected: the exporter ignores the `MODIFY` stream record.
+9. `terraform destroy` (the `processed` bucket is not force-destroyed: empty `parquet/` and `incidents/` first).
+
+### IP rotation and alert dedupe (to be validated on AWS)
+
+In a test account, with a test IAM user, from two different networks (for example home and a phone hotspot or
+VPN):
+
+1. From network A run `aws cloudtrail stop-logging --name <trail>`; from network B run
+   `aws kms disable-key --key-id <key>`.
+2. Expect two emails at most: one High, then one Critical (the aggregate reached 800), not one per event. The
+   Critical email says "Source IPs seen in the window: 2". SOAR must restore logging and the key (check
+   `IsLogging` and the key state).
+3. Repeat `stop-logging` again within 15 minutes: no new email, but logging is restored again.
+4. In the tracker table, items `(user, <ipA>)`, `(user, <ipB>)` have 400 each and `(user, ALL)` has 800,
+   `sourceIPs` with both IPs and `alertedRank` 4.
+5. About 15 minutes after the last event: two per-IP incidents and one correlated incident
+   (`MULTIPLE`, "Correlated: same user from 2 IPs") in the dashboard. With a single IP only the per-IP incident
+   appears.
+6. `scripts/seed-incidents.sh` also inserts one correlated incident for the dashboard and exporter.
+
+### Sequence rules (to be validated on AWS)
+
+In a test account, with a test IAM user that may create security groups, in a throwaway VPC (nothing is attached
+to the group, so nothing is really exposed):
+
+1. `aws ec2 create-security-group --group-name siem-seq-test --description test --vpc-id <vpc>`
+2. Within 15 minutes: `aws ec2 authorize-security-group-ingress --group-id <sg> --protocol tcp --port 22 --cidr 0.0.0.0/0`
+3. In the tracker table, item `(user, ALL)` has `bonuses = {sg-open-ingress: 200}`, `firedSequences` with that rule
+   and `globalCounts` 200 (Medium: no email, no SOAR). Repeat step 2: nothing is added again. The per-IP item
+   has no `bonuses`.
+4. Add a few denied calls (for example `aws iam list-users` with a user that may not call it) and repeat
+   a security-group change: `recon-then-change` (+150) and diversity (+60 at 3 different actions) appear in
+   `bonuses`; when the total crosses 400 an alert email arrives and names the rules.
+5. About 15 minutes after the last event: a `sequence` incident with the bonus lines in "How the score was built"
+   and "Sequence detected: Security group created, then opened", next to the per-IP incident.
+6. Clean up: `aws ec2 revoke-security-group-ingress --group-id <sg> --protocol tcp --port 22 --cidr 0.0.0.0/0`
+   and `aws ec2 delete-security-group --group-id <sg>` (these two are recorded but add no score).
+
+No new recurring cost: the bonuses are extra writes on an item that already exists (a few per window).
 
 ## Detection and response, validated on real AWS (us-west-2, 25 Oct 2026)
 

@@ -3,7 +3,7 @@
 // is whatever shows up in the data; it needs no endpoint of its own. Anything typed can also be sent to the Incidents filters.
 
 import * as data from "./data.js";
-import { el, icon, ICONS, userShort, fmtNum, plural, sevOfScore } from "./dom.js";
+import { el, icon, ICONS, userShort, ipOf, fmtNum, plural, sevOfScore } from "./dom.js";
 import { TECHNIQUES } from "./mitre.js";
 import { entityHref } from "./links.js";
 import { closeFocus, isFocused } from "./focus.js";
@@ -179,7 +179,7 @@ async function loadIndex() {
         };
         res.items.forEach((i) => {
             const score = Number(i.globalScore) || 0;
-            add(ips, i.sourceIPAddress, score);
+            add(ips, ipOf(i), score);
             add(users, userShort(i.userIdentity), score);
         });
         const byCount = (a, b) => b.count - a.count || b.maxScore - a.maxScore;

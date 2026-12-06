@@ -160,6 +160,11 @@ export function countUp(node, to, { from = 0, ms = 700, format = fmtNum } = {}) 
     requestAnimationFrame(step);
 }
 
+// A correlated incident (same user from several IPs) has sourceIPAddress "MULTIPLE" and the addresses in sourceIPs.
+// It is not an IP entity: each address already has its own incident, so counting it there too would double count
+export const isCorrelated = (item) => item.sourceIPAddress === "MULTIPLE";
+export const ipOf = (item) => (isCorrelated(item) ? "" : item.sourceIPAddress || "");
+
 export const userShort = (arn) => String(arn || "").split("/").pop() || String(arn || "");
 
 export function accountOf(arn) {
@@ -173,6 +178,15 @@ export const sevClass = (sev) => String(sev || "").toLowerCase();
 
 export function sevBadge(sev) {
     return el("span", { class: "sev", vars: { "--c": "var(--sev-" + sevClass(sev) + ", var(--text-3))" }, text: sev.charAt(0) + sev.slice(1).toLowerCase() });
+}
+
+// Workflow state of an incident (the API treats a missing status as open)
+export const STATUSES = ["open", "acknowledged", "closed"];
+const STATUS_LABELS = { open: "Open", acknowledged: "Acknowledged", closed: "Closed" };
+export const statusLabel = (status) => STATUS_LABELS[status] || STATUS_LABELS.open;
+export function statusBadge(status) {
+    const known = STATUSES.includes(status) ? status : "open";
+    return el("span", { class: "status status-" + known, text: statusLabel(known) });
 }
 
 // Scores are open-ended; these are the detection thresholds (LOW >= 1, MEDIUM >= 200, HIGH >= 400, CRITICAL >= 600)

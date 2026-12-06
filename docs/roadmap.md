@@ -22,12 +22,14 @@ README, and the `v1.0` tag.
 
 - ~~MFA for Cognito (TOTP).~~ Done: `cognito_mfa` variable (off by default).
 - ~~Surface detector errors.~~ Done: `SIEMLite/PipelineErrors` metric and alarms.
+- ~~Score resilient to IP rotation.~~ Done: per-user aggregate item, one alert per severity level and window, and a
+  correlated incident when two or more IPs took part (decision 17). To be validated on AWS.
 - AWS WAF (rate-based rules) on CloudFront / API Gateway.
 - Customer-managed KMS keys: S3 buckets, API log group, Lambda log groups, DynamoDB, Lambda environment; S3 access
   logging. Removes the matching Checkov skips.
 - ~~Lambda dead-letter queues.~~ Done: one pipeline DLQ with retry limits and an alarm.
 - Rotate the long-lived IAM key used for administration; prefer SSO/role-based access.
-- `POST /actions` (admin group only): acknowledge/close incident, manual SOAR re-run, with an audit trail.
+- Manual SOAR re-run from the dashboard (admin group only), on top of the write path built in 1.2.
 - Search through Athena when `FilterExpression` stops being viable.
 - Atomic counters (updated from the stream) for `/stats` if the table grows.
 - ~~Log-group retention for all Lambdas.~~ Done: Terraform-managed log groups, `log_retention_days`.
@@ -37,10 +39,23 @@ README, and the `v1.0` tag.
   deletion or alteration. Open design questions: tag convention, resource types of the first version, when the
   snapshot is taken (on tagging or periodically), and what to do when the rebuilt resource differs from the original.
   The dashboard's Response page already previews it.
-- Incident status workflow (acknowledge, close) and reports in the dashboard (list, view, PDF), both behind the
-  `POST /actions` and reports endpoints above.
+- Reports in the dashboard (list, view, PDF), behind their own endpoints.
 
-## 1.2: product
+## 1.2: detection depth and product
 
-To be defined after 1.1; candidates: multi-account ingestion, notification channels beyond email, tunable
+Done:
+
+- Sequence rules (`sg-open-ingress`, `defense-evasion-chain`, `recon-then-change`) and the action diversity
+  bonus on the per-user aggregate item, bounded and once per window, shown in the incident score breakdown
+  (decision 18). To be validated on AWS.
+
+- Incident status workflow (decision 19): `POST /incidents/{severity}/{timestamp}/status` (open, acknowledged or
+  closed, admin group only, optional note), served by its own function (`api_actions`) whose role can only run
+  `UpdateItem` on the incidents table. The audit trail lives in the incident item (`statusHistory`); the incident
+  list shows a status column and filters by status (`GET /incidents?status=`); the incident page shows the status
+  and its history, and admins get Acknowledge / Close / Reopen buttons. Not changed on purpose: the analytics
+  export and the API cache. Handler tests with moto in `backend/tests/`. To be validated on AWS: the route, the
+  role and CORS (see [testing](testing.md)).
+
+To be defined after 1.1; candidates: more sequence chains, multi-account ingestion, notification channels beyond email, tunable
 detection rules from the UI, per-user baselines dashboard.

@@ -11,8 +11,12 @@ pool (the **access** token, not the ID token).
 | GET | `/incidents/{severity}/{timestamp}` | JWT | `api_incidents` |
 | GET | `/stats` | JWT | `api_stats` |
 | GET | `/analytics/{report}` | JWT | `api_analytics` |
+| POST | `/incidents/{severity}/{timestamp}/status` | JWT + `admin` group | `api_actions` |
 
-CORS: allowed origins are `var.dashboard_origins`; methods `GET, OPTIONS`; headers `authorization,
+`POST .../status` is the only write in the API. The token proves who you are; the `admin` group is checked
+inside the Lambda.
+
+CORS: allowed origins are `var.dashboard_origins`; methods `GET, POST, OPTIONS`; headers `authorization,
 content-type`. The Lambdas do not emit CORS headers, API Gateway does.
 
 ## Errors
@@ -25,6 +29,7 @@ content-type`. The Lambdas do not emit CORS headers, API Gateway does.
 |---|---|
 | 400 | Invalid input (whitelist/range/length validation failed) |
 | 401 | Missing, expired or invalid token (returned by API Gateway before any Lambda runs) |
+| 403 | Valid token but not in the `admin` group (write routes only) |
 | 404 | Unknown route, unknown report or incident not found |
 | 429 | Throttled (10 rps, burst 20) |
 | 500 | Unexpected error. Body contains `requestId`; the stack trace is only in CloudWatch |
@@ -48,6 +53,7 @@ Incidents newest-first across all severities (merged), keyset-paginated.
 | `ip` | text ≤ 64 | prefix match on `sourceIPAddress` |
 | `user` | text ≤ 64 | substring match on `userIdentity` |
 | `technique` | text ≤ 64 | exact MITRE technique id in `mitreTechniques` |
+| `status` | `open\|acknowledged\|closed` | optional, case-insensitive. `open` also matches incidents that never had a status |
 | `cursor` | opaque | the `nextCursor` of the previous page |
 
 ```json
@@ -56,7 +62,8 @@ Incidents newest-first across all severities (merged), keyset-paginated.
     {
       "incidentId": "…", "severity": "HIGH", "timestamp": 1760000000, "globalScore": 140,
       "sourceIPAddress": "203.0.113.7", "userIdentity": "arn:aws:iam::…:user/admin01",
-      "mitreTechniques": ["T1562.008"], "duration": 420, "awsRegion": "us-west-2", "responseTaken": true
+      "mitreTechniques": ["T1562.008"], "duration": 420, "awsRegion": "us-west-2", "responseTaken": true,
+      "status": "open"
     }
   ],
   "nextCursor": "eyJ0IjoxNzYw…"
@@ -67,18 +74,63 @@ Incidents newest-first across all severities (merged), keyset-paginated.
 `nextCursor` is `null` on the last page. The list leaves out the Bedrock narrative and per-action detail;
 fetch those from the detail route.
 
+A correlated incident (the same user from two or more IPs) has `sourceIPAddress: "MULTIPLE"`, `correlation: "ip-rotation"` and `sourceIPs` (sorted list of the addresses); other incidents do not have the last two fields.
+
+An incident built from the aggregate item with a fired sequence or diversity rule (detail route) also has `firedSequences` (sorted list of rule ids), `bonuses` (`{rule id: points}`) and bonus lines in `actionScores` (`sequence:<id>`, `diversity:<id>`). With a single IP its `correlation` is `sequence` and `sourceIPAddress` is that IP; with several IPs `correlation` stays `ip-rotation`.
+
 Pagination notes:
 
 - The cursor encodes `{t: timestamp, s: severity index}`. Ties on the same second are ordered by severity,
   so no item is repeated or skipped between pages.
-- `ip`, `user` and `technique` are applied as `FilterExpression` (no secondary index). A search that has to
+- `ip`, `user`, `technique` and `status` are applied as `FilterExpression` (no secondary index). A search that has to
   read more than 50 pages of the table fails with 400 (`narrow the date range`). For larger volumes the
   search moves to Athena (1.1).
 
 ## `GET /incidents/{severity}/{timestamp}`
 
-Full item: score breakdown, MITRE mapping, `defensiveActions`, Bedrock `insights`. `404` if it does not
-exist.
+Full item: score breakdown, MITRE mapping, `defensiveActions`, Bedrock `insights`, `status` (`open` when the
+incident has none) and `statusHistory` (`[]` when empty), plus `statusUpdatedAt` / `statusUpdatedBy` once the
+status was changed. `404` if it does not exist.
+
+## `POST /incidents/{severity}/{timestamp}/status`
+
+Changes the workflow status of one incident. Admin group only.
+
+```bash
+curl -X POST "$API/incidents/HIGH/1760000000/status" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"status": "acknowledged", "note": "Checking with the owner of the key"}'
+```
+
+| Body field | Type | Notes |
+|---|---|---|
+| `status` | `open\|acknowledged\|closed` | required |
+| `note` | text ≤ 500 | optional, trimmed |
+
+Any other field is rejected (400), and so is a body larger than 4 KiB or one that is not a JSON object.
+Any transition is allowed (for example `closed` back to `open`: reopen).
+
+Response `200` with the new state:
+
+```json
+{
+  "status": "acknowledged", "statusUpdatedAt": 1760000500, "statusUpdatedBy": "<caller>",
+  "statusHistory": [ { "status": "acknowledged", "at": 1760000500, "by": "<caller>", "note": "Checking with the owner of the key" } ]
+}
+```
+
+`by` is the e-mail claim when the token has one, otherwise the Cognito username, otherwise the `sub`. The
+dashboard sends the access token, which carries the username (an opaque id) and not the e-mail.
+
+| Code | When |
+|---|---|
+| 400 | bad `severity` / `timestamp`, bad JSON, unknown field, bad `status`, `note` too long |
+| 403 | caller is not in the `admin` group (checked before anything else, so a viewer learns nothing about the incident) |
+| 404 | the incident does not exist (nothing is created) |
+
+The update writes only `status`, `statusUpdatedAt`, `statusUpdatedBy` and `statusHistory` (append). The
+history is part of the incident item and is never trimmed. Each entry is about 150 bytes plus the note, so the
+400 KB item limit is far away in practice.
 
 ## `GET /stats`
 

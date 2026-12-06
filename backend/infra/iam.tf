@@ -2,7 +2,7 @@ locals {
     lambda_roles = toset([
         "detection", "baseline_updater", "incident_consolidator",
         "incident_exporter", "weekly_summary", "soar_response", "compaction",
-        "api_incidents", "api_stats", "api_analytics", "api_health"
+        "api_incidents", "api_stats", "api_analytics", "api_health", "api_actions"
     ])
 
     # Glue objects the analytics readers (and the compaction job) may use: the catalog, the database and the two incident tables
@@ -300,6 +300,21 @@ resource "aws_iam_role_policy" "api_incidents" {
     name = "api-incidents"
     role = aws_iam_role.lambda["api_incidents"].id
     policy = data.aws_iam_policy_document.api_incidents.json
+}
+
+# api_actions: the only API function that writes. UpdateItem on the incidents and nothing else
+# (no PutItem, so it cannot create or replace an incident; no read, the update returns what it needs)
+data "aws_iam_policy_document" "api_actions" {
+    statement {
+        actions = ["dynamodb:UpdateItem"]
+        resources = [aws_dynamodb_table.incident_reports.arn]
+    }
+}
+
+resource "aws_iam_role_policy" "api_actions" {
+    name = "api-actions"
+    role = aws_iam_role.lambda["api_actions"].id
+    policy = data.aws_iam_policy_document.api_actions.json
 }
 
 # api_stats: counts the incidents and keeps the result in the cache table

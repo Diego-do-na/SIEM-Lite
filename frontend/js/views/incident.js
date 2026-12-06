@@ -3,8 +3,9 @@
 // Everything shown comes from the incident record; nothing is inferred beyond the tables in js/mitre.js.
 
 import * as data from "../data.js";
-import { el, svg, icon, ICONS, sevBadge, sevClass, sevOfScore, SEVERITIES, techName, userShort, accountOf, shortDate, clock, fmtDuration, fmtNum, countUp, plural } from "../dom.js";
-import { actionInfo, tacticOf } from "../mitre.js";
+import { el, svg, icon, ICONS, sevBadge, statusBadge, statusLabel, sevClass, sevOfScore, SEVERITIES, techName, userShort, accountOf, shortDate, clock, fmtDuration, fmtNum, countUp, plural, isCorrelated } from "../dom.js";
+import { entityLink } from "../links.js";
+import { actionInfo, tacticOf, sequenceInfo } from "../mitre.js";
 import { techChip } from "./ui.js";
 
 // The ring is full at this score. Scores above it keep the ring full; the number is never capped
@@ -61,11 +62,19 @@ function actionRows(item) {
     for (const group of [item.actionCounts || {}, item.configChanges || {}]) {
         Object.entries(group).forEach(([name, d]) => {
             const count = d && d.count !== undefined ? Number(d.count) : 1;
-            const score = d && d.score !== undefined ? Number(d.score) : actionInfo(name).weight * count;
+            // Security-group events are only recorded: the stored breakdown says they add no score
+            const stored = item.actionScores;
+            const score = d && d.score !== undefined ? Number(d.score) : stored ? Number(stored[name] || 0) : actionInfo(name).weight * count;
             rows.push({ name, count, score, region: d && d.awsRegion, source: d && d.eventSource });
         });
     }
     return rows.sort((a, b) => b.score - a.score);
+}
+
+// Bonuses of the correlation rules (sequence rules and diversity tiers), one line each in the score breakdown
+function bonusRows(item) {
+    return Object.entries(item.bonuses || {}).map(([id, points]) => ({ id, name: sequenceInfo(id).name, what: sequenceInfo(id).what, score: Number(points) }))
+        .sort((a, b) => b.score - a.score);
 }
 
 function copyButton(text, label) {
@@ -106,11 +115,36 @@ function hero(item, rows, ok, failed) {
             el("h1", { text: techName(technique) || "Security incident" }),
             el("p", { class: "inc-lede", text: info && rows[0] ? info.what : "Activity recorded by the detection rules." }),
             el("dl", { class: "inc-facts" }, [
-                ["IAM user", userShort(item.userIdentity)], ["Source IP", item.sourceIPAddress], ["Region", rows.map((r) => r.region).find(Boolean) || item.awsRegion || ""],
+                ["IAM user", userShort(item.userIdentity)], ["Source IP", isCorrelated(item) ? "" : item.sourceIPAddress], ["Region", rows.map((r) => r.region).find(Boolean) || item.awsRegion || ""],
                 ["When", shortDate(new Date(Number(item.timestamp) * 1000)) + " · " + clock(item.timestamp) + " UTC"]
             ].filter(([, v]) => v).map(([k, v]) => el("div", {}, [el("dt", { text: k }), el("dd", { text: String(v) })]))),
+            correlatedNote(item),
+            sequenceNote(item),
             el("div", { class: "inc-chips" }, (item.mitreTechniques || []).map((t) => techChip(t, { showName: true })))
         ])
+    ]);
+}
+
+// Same user from several addresses: the note says so, the block lists the addresses (each links to its entity page)
+function correlatedNote(item) {
+    if (item.correlation !== "ip-rotation") return null;
+    const n = (item.sourceIPs || []).length;
+    return el("p", { class: "inc-corr", text: "Correlated: same user from " + n + " IPs" });
+}
+
+// A sequence rule matched: the note names it (the points are in the score breakdown)
+function sequenceNote(item) {
+    const ids = (item.firedSequences || []).filter((id) => !id.startsWith("diversity-"));
+    if (item.correlation !== "sequence" && !ids.length) return null;
+    const names = (ids.length ? ids : item.firedSequences || []).map((id) => sequenceInfo(id).name);
+    return el("p", { class: "inc-corr", text: "Sequence detected: " + names.join(", ") });
+}
+
+function sourceIps(item) {
+    const ips = item.sourceIPs || [];
+    if (item.correlation !== "ip-rotation" || !ips.length) return null;
+    return block("Source IPs", plural(ips.length, "address") + " used by the same user in the window", [
+        el("ul", { class: "inc-ips" }, ips.map((ip) => el("li", {}, [entityLink("ip", ip)])))
     ]);
 }
 
@@ -118,7 +152,8 @@ function happened(item, rows) {
     const total = rows.reduce((n, r) => n + r.count, 0);
     const top = rows[0];
     const paragraphs = [];
-    paragraphs.push(`${userShort(item.userIdentity)} made ${plural(total, "API call")} from ${item.sourceIPAddress}, between ${clock(item.firstSeen)} and ${clock(item.lastSeen)} UTC (${fmtDuration(item.duration)}).`);
+    const origin = isCorrelated(item) ? plural((item.sourceIPs || []).length, "source IP") : item.sourceIPAddress;
+    paragraphs.push(`${userShort(item.userIdentity)} made ${plural(total, "API call")} from ${origin}, between ${clock(item.firstSeen)} and ${clock(item.lastSeen)} UTC (${fmtDuration(item.duration)}).`);
     if (top) {
         const share = Math.round((top.score / Math.max(1, rows.reduce((n, r) => n + r.score, 0))) * 100);
         paragraphs.push(`${top.name} weighs the most: ${share}% of the score. ${actionInfo(top.name).what}`);
@@ -127,8 +162,9 @@ function happened(item, rows) {
 }
 
 function breakdown(item, rows) {
-    const sum = rows.reduce((n, r) => n + r.score, 0);
-    const top = Math.max(1, ...rows.map((r) => r.score));
+    const bonuses = bonusRows(item);
+    const sum = rows.reduce((n, r) => n + r.score, 0) + bonuses.reduce((n, r) => n + r.score, 0);
+    const top = Math.max(1, ...rows.map((r) => r.score), ...bonuses.map((r) => r.score));
     const list = el("ol", { class: "inc-actions" }, rows.map((r, index) => {
         const info = actionInfo(r.name);
         return el("li", { vars: { "--i": String(index) } }, [
@@ -140,10 +176,19 @@ function breakdown(item, rows) {
             el("p", { class: "inc-action-what", text: info.what }),
             el("div", { class: "bar-track" }, [el("div", { class: "bar-fill", vars: { "--w": Math.max(2, (r.score / top) * 100) + "%", "--bar": "var(--sev-" + sevClass(item.severity) + ")", "--i": String(index) } })]),
             el("p", { class: "inc-action-meta", text: [
-                plural(r.count, "call") + " × " + info.weight + " points", r.region, r.source
+                r.score ? plural(r.count, "call") + " × " + info.weight + " points" : plural(r.count, "call") + " · recorded, no score of its own", r.region, r.source
             ].filter(Boolean).join(" · ") })
         ]);
-    }));
+    }).concat(bonuses.map((b, index) => el("li", { class: "inc-bonus", vars: { "--i": String(rows.length + index) } }, [
+        el("div", { class: "inc-action-head" }, [
+            el("b", { text: b.name }),
+            el("span", { class: "pill", title: "Bonus of a correlation rule on the whole window", text: b.id.startsWith("diversity-") ? "Diversity bonus" : "Sequence bonus" }),
+            el("span", { class: "inc-points", text: "+" + fmtNum(b.score) })
+        ]),
+        el("p", { class: "inc-action-what", text: b.what }),
+        el("div", { class: "bar-track" }, [el("div", { class: "bar-fill", vars: { "--w": Math.max(2, (b.score / top) * 100) + "%", "--bar": "var(--sev-" + sevClass(item.severity) + ")", "--i": String(rows.length + index) } })]),
+        el("p", { class: "inc-action-meta", text: "Added once per window, computed over every source IP of the user" })
+    ]))));
     const foot = el("p", { class: "inc-formula" }, [
         el("span", { text: "Sum of actions" }), el("b", { text: fmtNum(sum) }),
         el("span", { class: "muted", text: sum === Number(item.globalScore) ? "= risk score" : "Risk score " + fmtNum(item.globalScore) + " (the behavior baseline can scale it)" })
@@ -198,7 +243,7 @@ function timeline(item) {
 function details(item, rows) {
     const region = rows.map((r) => r.region).find(Boolean) || item.awsRegion || "";
     return block("Details", null, [el("dl", { class: "kv one" }, [
-        ["IAM user", userShort(item.userIdentity)], ["Source IP", item.sourceIPAddress], ["AWS account", accountOf(item.userIdentity)], ["Region", region],
+        ["IAM user", userShort(item.userIdentity)], ["Source IP", isCorrelated(item) ? "" : item.sourceIPAddress], ["AWS account", accountOf(item.userIdentity)], ["Region", region],
         ["Duration", fmtDuration(item.duration)], ["Incident ID", item.incidentId]
     ].filter(([, v]) => v).map(([k, v]) => el("div", {}, [el("dt", { text: k }), el("dd", { class: k === "Incident ID" ? "wrap" : "", text: String(v) })])))]);
 }
@@ -211,7 +256,81 @@ function attack(item) {
     ])))]);
 }
 
-function render(item) {
+// Workflow state. Everyone sees the status and its history; the buttons are for admins only. This is display:
+// the API checks the group on every change, so a viewer who forces the call gets a 403
+const NEXT_STEPS = {
+    open: [["acknowledged", "Acknowledge", true], ["closed", "Close", false]],
+    acknowledged: [["closed", "Close", true], ["open", "Reopen", false]],
+    closed: [["open", "Reopen", true]]
+};
+
+function statusPanel(item, ctx) {
+    const root = el("section", { class: "card panel inc-block inc-status" });
+    const note = el("textarea", { class: "status-note", rows: "2", maxlength: "500", name: "note", "aria-label": "Note for this change (optional)", placeholder: "Note (optional, up to 500 characters)" });
+    const message = el("p", { class: "status-msg", role: "status" });
+    let busy = false;
+
+    async function change(next, buttons) {
+        if (busy) return;
+        busy = true;
+        buttons.forEach((b) => { b.disabled = true; });
+        message.className = "status-msg";
+        message.textContent = "Saving...";
+        try {
+            const res = await data.setStatus(item.severity, item.timestamp, next, note.value.trim());
+            item.status = res.status;
+            item.statusUpdatedAt = res.statusUpdatedAt;
+            item.statusUpdatedBy = res.statusUpdatedBy;
+            item.statusHistory = res.statusHistory;
+            note.value = "";
+            busy = false;
+            draw("Status changed to " + statusLabel(res.status).toLowerCase() + ".");
+        } catch (err) {
+            busy = false;
+            buttons.forEach((b) => { b.disabled = false; });
+            message.className = "status-msg bad";
+            message.textContent = err && err.status === 403 ? "Only admins can change the status of an incident."
+                : err && err.status === 404 ? "This incident no longer exists."
+                    : "Could not change the status. " + (err && err.message ? err.message : "");
+        }
+    }
+
+    function history() {
+        const rows = (item.statusHistory || []).slice().reverse();
+        if (!rows.length) return el("p", { class: "muted", text: "No changes yet. Incidents start open." });
+        return el("ol", { class: "inc-timeline status-history" }, rows.map((h) => el("li", {}, [
+            el("span", { class: "tl-dot" }),
+            el("div", {}, [
+                el("b", { text: statusLabel(h.status) }),
+                el("small", { text: [h.by, shortDate(new Date(Number(h.at) * 1000)) + " · " + clock(h.at) + " UTC"].filter(Boolean).join(" · ") }),
+                h.note ? el("small", { class: "status-note-text", text: h.note }) : null
+            ])
+        ])));
+    }
+
+    function draw(done) {
+        const current = item.status || "open";
+        const kids = [
+            el("header", { class: "panel-head" }, [el("div", {}, [el("h2", { text: "Status" }), el("p", { class: "sub", text: "Who is handling this incident" })])]),
+            el("div", { class: "status-now" }, [statusBadge(current)])
+        ];
+        if (ctx.isAdmin()) {
+            const buttons = (NEXT_STEPS[current] || NEXT_STEPS.open).map(([next, label, primary]) =>
+                el("button", { class: "btn small" + (primary ? " btn-primary" : ""), type: "button", text: label }));
+            buttons.forEach((b, i) => b.addEventListener("click", () => change(NEXT_STEPS[current][i][0], buttons)));
+            kids.push(el("label", { class: "field" }, ["Note", note]), el("div", { class: "status-actions" }, buttons));
+        }
+        message.className = "status-msg";
+        message.textContent = done || "";
+        kids.push(message, history());
+        root.replaceChildren(...kids);
+    }
+
+    draw();
+    return root;
+}
+
+function render(item, ctx) {
     const rows = actionRows(item);
     const defensive = item.defensiveActions || [];
     const ok = defensive.filter((a) => a.success);
@@ -220,7 +339,7 @@ function render(item) {
         hero(item, rows, ok, failed),
         el("div", { class: "inc-layout" }, [
             el("div", { class: "inc-main" }, [happened(item, rows), breakdown(item, rows), triage(item)]),
-            el("aside", { class: "inc-side" }, [response(item, rows), attack(item), timeline(item), details(item, rows)])
+            el("aside", { class: "inc-side" }, [statusPanel(item, ctx), response(item, rows), sourceIps(item), attack(item), timeline(item), details(item, rows)])
         ])
     ];
 }
@@ -251,7 +370,7 @@ export function mount(root, ctx) {
             if (SEVERITIES.indexOf(item.severity) === -1) item.severity = sevOfScore(Number(item.globalScore));
             root.replaceChildren(head(copyButton(item.incidentId || "", "Copy ID")), body);
             document.title = item.severity.charAt(0) + item.severity.slice(1).toLowerCase() + " incident · SIEM Lite";
-            body.replaceChildren(...render(item));
+            body.replaceChildren(...render(item, ctx));
         } catch (err) {
             if (mine !== run) return;
             const missing = err && err.status === 404;

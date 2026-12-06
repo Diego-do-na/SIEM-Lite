@@ -30,7 +30,7 @@ def region_of(item):
 
 def summarize(item):
     # The list leaves out the long Bedrock text and the per-action detail, the detail route has them
-    return {
+    summary = {
         'incidentId': item.get('incidentId'),
         'severity': item.get('severity'),
         'timestamp': item.get('timestamp'),
@@ -40,8 +40,14 @@ def summarize(item):
         'mitreTechniques': item.get('mitreTechniques', []),
         'duration': item.get('duration'),
         'awsRegion': region_of(item),
-        'responseTaken': len(item.get('defensiveActions') or []) > 0
+        'responseTaken': len(item.get('defensiveActions') or []) > 0,
+        'status': item.get('status', 'open')
     }
+    # Only a correlated incident (same user from several IPs) has these
+    if item.get('correlation'):
+        summary['correlation'] = item['correlation']
+        summary['sourceIPs'] = sorted(item.get('sourceIPs') or [])
+    return summary
 
 
 def text_param(params, name):
@@ -103,11 +109,22 @@ def list_incidents(params):
     ip = text_param(params, 'ip')
     user = text_param(params, 'user')
     technique = text_param(params, 'technique')
+    status = (params.get('status') or '').lower()
+    if status and status not in api.STATUSES:
+        raise ValueError(f"'status' must be one of {', '.join(api.STATUSES)}")
+    # Items without the attribute are open. Like the other filters it runs after the read
+    status_condition = None
+    if status == 'open':
+        status_condition = Attr('status').not_exists() | Attr('status').eq('open')
+    elif status:
+        status_condition = Attr('status').eq(status)
+
     filter_expression = None
     for condition in (
         Attr('sourceIPAddress').begins_with(ip) if ip else None,
         Attr('userIdentity').contains(user) if user else None,
-        Attr('mitreTechniques').contains(technique) if technique else None
+        Attr('mitreTechniques').contains(technique) if technique else None,
+        status_condition
     ):
         if condition is not None:
             filter_expression = condition if filter_expression is None else filter_expression & condition
@@ -145,19 +162,16 @@ def list_incidents(params):
 
 
 def get_incident(path_params):
-    severity = (path_params.get('severity') or '').upper()
-    if severity not in api.SEVERITIES:
-        raise ValueError(f"'severity' must be one of {', '.join(api.SEVERITIES)}")
-
-    try:
-        timestamp = int(path_params.get('timestamp', ''))
-    except ValueError:
-        raise ValueError("'timestamp' must be an integer")
+    severity, timestamp = api.parse_incident_key(path_params)
 
     result = table.get_item(Key={'severity': severity, 'timestamp': timestamp})
     if 'Item' not in result:
         return api.error(404, 'incident not found')
-    return api.response(200, result['Item'])
+    item = result['Item']
+    # Incidents written before the status workflow have no status: they are open
+    item.setdefault('status', 'open')
+    item.setdefault('statusHistory', [])
+    return api.response(200, item)
 
 
 def lambda_handler(event, context):
