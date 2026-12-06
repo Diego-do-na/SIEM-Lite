@@ -369,6 +369,43 @@ function systemHealth(now) {
     };
 }
 
+// Weekly reports like the ones weekly_summary writes: one per UTC week ending on a Sunday, built from the incidents above.
+// The narrative is a fixed template filled with the numbers, so the demo makes no claim beyond them
+const TECHNIQUE_NAMES = { "T1562.008": "Disable or Modify Cloud Logs", "T1562.007": "Disable or Modify Cloud Firewall", "T1485": "Data Destruction", "T1110": "Brute Force" };
+
+function weeklyReports() {
+    if (mode === "empty") return [];
+    const day = 86400;
+    const today = Math.floor(Date.now() / 1000 / day) * day;
+    const lastSunday = today - ((new Date(today * 1000).getUTCDay() + 7) % 7) * day;
+    const iso = (epoch) => new Date(epoch * 1000).toISOString().slice(0, 10);
+    const top = (counts, n) => Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, n);
+    return Array.from({ length: 8 }, (_, week) => {
+        const end = lastSunday - week * 7 * day;
+        const from = end - 6 * day;
+        const inWeek = incidents.filter((i) => i.timestamp >= from && i.timestamp < end + day);
+        const bySeverity = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 };
+        const ips = {};
+        const techniques = {};
+        inWeek.forEach((i) => {
+            bySeverity[i.severity]++;
+            if (i.sourceIPAddress !== "MULTIPLE") ips[i.sourceIPAddress] = (ips[i.sourceIPAddress] || 0) + 1;
+            i.mitreTechniques.forEach((t) => { techniques[t] = (techniques[t] || 0) + 1; });
+        });
+        const topIps = top(ips, 5).map(([ip, count]) => ({ ip, count }));
+        const topTechniques = top(techniques, 5).map(([id, count]) => ({ id, name: TECHNIQUE_NAMES[id] || null, count }));
+        const narrative = inWeek.length ? {
+            overview: inWeek.length + " incidents were recorded this week: " + bySeverity.CRITICAL + " critical, " + bySeverity.HIGH + " high, " + bySeverity.MEDIUM + " medium and " + bySeverity.LOW + " low.",
+            patterns: topIps.length ? topIps[0].ip + " was the most frequent source address (" + topIps[0].count + " incidents)" + (topTechniques.length ? ", and " + (topTechniques[0].name || topTechniques[0].id) + " was the most common technique." : ".") : "No repeat source addresses were recorded.",
+            recommendation: "Review the identities behind the most frequent source address and confirm that the activity was expected."
+        } : { overview: "No incidents were recorded in the last 7 days.", patterns: "There were no repeat source IPs or MITRE ATT&CK techniques to report.", recommendation: "No action needed." };
+        return {
+            version: 1, periodStart: iso(from), periodEnd: iso(end), generatedAt: iso(end) + "T07:00:04Z", total: inWeek.length, bySeverity, topIps, topTechniques,
+            narrative, model: inWeek.length ? "us.anthropic.claude-sonnet-4-6" : null, date: iso(end), hasPdf: true
+        };
+    });
+}
+
 export async function handle(path, { method = "GET", body } = {}) {
     await sleep(120 + Math.random() * 220);
     const url = new URL(path, "http://demo.local");
@@ -402,5 +439,14 @@ export async function handle(path, { method = "GET", body } = {}) {
         return detail(found);
     }
     if (parts[0] === "incidents") return list(url.searchParams);
+    if (parts[0] === "reports" && parts.length === 1) {
+        return { generatedAt: now, cached: false, items: weeklyReports().map((r) => ({ date: r.date, hasPdf: r.hasPdf, periodStart: r.periodStart, periodEnd: r.periodEnd, total: r.total, bySeverity: r.bySeverity })) };
+    }
+    if (parts[0] === "reports" && parts.length === 2) {
+        const found = weeklyReports().find((r) => r.date === parts[1]);
+        if (!found) throw new ApiError("report not found", 404);
+        // The real link is a presigned S3 URL; in the demo there is no file to download
+        return { ...found, pdfUrl: "#" };
+    }
     throw new ApiError("Not found", 404);
 }
