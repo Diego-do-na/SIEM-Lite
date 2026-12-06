@@ -65,7 +65,7 @@ check that counts is the one in the Lambda.
 - **Build path.** The CodeBuild project runs in privileged mode (needed for Docker). Its role can read only the
   `build-src/` zip of this repository, push to its own ECR repository and write its own log group. The base image
   comes from the public ECR mirror and the repository has scan-on-push, immutable tags and AES256 encryption (a CMK
-  is part of the debt for 1.1, like the other buckets).
+  is future work, like the other buckets).
 
 ## Authentication
 
@@ -79,8 +79,8 @@ check that counts is the one in the Lambda.
 - MFA is optional through `cognito_mfa` (`OFF` by default, `OPTIONAL` or `ON`). Only authenticator apps (TOTP) are
   enabled, no SMS. With `ON`, the hosted login asks each user to set up an authenticator app at the next sign-in
   (including the first admin, after the temporary password). **Recommended `ON` for any shared deployment.** With
-  `OPTIONAL`, each user decides, so it protects nobody who does not opt in. The hosted-UI enrollment flow is
-  to be validated on AWS.
+  `OPTIONAL`, each user decides, so it protects nobody who does not opt in. The hosted-UI enrollment flow has not been
+  validated on AWS.
 - Logs: the Lambda log groups are kept `log_retention_days` (default 30) with the AWS managed encryption. They hold
   error types and counts, not user data. A longer retention for audit purposes is a variable change.
 - With a write path, an admin account without MFA matters more: turn MFA on first.
@@ -106,9 +106,9 @@ with security data stays open on an unattended computer; the API's authorizer re
 
 A public URL does not by itself make a static page vulnerable: it contains no secrets and no data (the data
 sits behind the API). The real risks are XSS and token handling, covered above. AWS Shield Standard
-(included) absorbs volumetric DDoS at the CloudFront edge; WAF rate rules are deferred to 1.1.
+(included) absorbs volumetric DDoS at the CloudFront edge; WAF rate rules are future work (see the [roadmap](roadmap.md)).
 
-## Known gaps (tracked for 1.1)
+## Known gaps (future work, see the [roadmap](roadmap.md))
 
 - MFA is available but off by default (see Authentication).
 - AWS WAF in front of CloudFront/API Gateway.

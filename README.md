@@ -1,5 +1,7 @@
 # SIEM Lite
 
+**Status:** 1.0, 1.1 and 1.2 released; the project is parked — see [Roadmap](#roadmap) for future work.
+
 [![CI](https://github.com/Diego-do-na/SIEM-Lite/actions/workflows/ci.yml/badge.svg)](https://github.com/Diego-do-na/SIEM-Lite/actions/workflows/ci.yml)
 
 A serverless, event-driven SIEM that runs entirely inside your own AWS account. It watches CloudTrail for risky activity, scores it statefully per user and IP, asks an LLM (Amazon Bedrock) to write the analyst narrative, automatically repairs a small set of destructive changes, keeps an analytics history in S3 + Athena, and shows everything in an authenticated web dashboard. The whole thing is Terraform: one `terraform apply` creates it, one `terraform destroy` removes it.
@@ -46,6 +48,7 @@ Most "SIEM in the cloud" tutorials stop at "CloudTrail → Lambda → alert". SI
 - **Automated, reversible response (SOAR-lite)** for a narrow, justified set of destructive actions (someone turning off your audit trail or your encryption key), with an explicit, documented boundary on what it will *not* do.
 - **An analytics tier** (S3 + Glue Data Catalog + Athena) behind the operational path, fed incrementally per incident, with no batch jobs to maintain.
 - **A weekly PDF report**: Bedrock writes the summary from aggregated statistics only, a container-image Lambda compiles a LaTeX template into a PDF, and the dashboard lists the reports and downloads them through short-lived presigned URLs. The email stays plain text.
+- **Incident workflow and operations view**: admins acknowledge, close or reopen incidents from the dashboard (with an audit trail in the incident), and the Settings page shows the health of the stack itself: CloudWatch alarms, the dead-letter queue, pipeline errors and Parquet compaction lag.
 - **A secured API and dashboard**: Cognito login, JWT authorizer, rate limiting, input validation, cache keyed by data version. The dashboard is served from a private S3 bucket through CloudFront with security headers.
 - **Infrastructure as code with a security gate**: Terraform, Checkov in CI, and a protected `main` branch that cannot be merged with a failing scan.
 
@@ -296,7 +299,7 @@ cp terraform.tfvars.example terraform.tfvars
 Edit `terraform.tfvars`. The three values you must set:
 
 ```hcl
-aws_region               = "us-east-2"
+aws_region               = "us-west-2"
 alert_email              = "you@example.com"
 enable_behavior_baseline = false
 ```
@@ -385,7 +388,7 @@ Open `http://localhost:5173/index.html?mock=1`. This is the demo mode used for t
 From `backend/infra`, with your region exported:
 
 ```bash
-export AWS_REGION=us-east-2          # the region you deployed to
+export AWS_REGION=us-west-2          # the region you deployed to
 ../../scripts/seed-incidents.sh
 ```
 
@@ -434,7 +437,7 @@ It checks that `/health` is public, that every other route (including the status
 | **Incidents** | The full list with filters (severity, status, date range, IP, user, technique) and pagination. Open one to see its status and history, the risk score, the facts, how each action added to the score, what SOAR did, the MITRE techniques, a timeline and the Bedrock narrative. Admins can acknowledge, close or reopen it, with a note. |
 | **Entities** | Every source IP and IAM user with its incidents, highest score and mitigation rate, plus a map of the AWS regions where calls were made. Each IP and user has its own page. |
 | **Analytics** | Reports computed in Athena (top IPs, techniques, severity trend, score distribution), statistics from the incidents, and the ATT&CK coverage matrix with the tactics that have no rule listed as gaps. |
-| **Response** | A preview of a future "protected resources" view. The backend for it is not built yet. |
+| **Response** | What the response Lambda does on its own, mitigation rate by severity and technique, and what is only alerted. Two cards (ideas for more responses and the recovery-tag design) are design previews with no backend. |
 | **Reports** | The weekly reports (period, totals, severity), each on its own page with the Bedrock summary, the top IPs and techniques, and a Download PDF button. |
 | **Settings** | System health: CloudWatch alarms of the stack (the firing ones with their reason), the pipeline dead-letter queue, pipeline errors per function in the last 24 hours, and how far the Parquet compaction is behind. Refreshes with the rest of the dashboard; the API keeps the answer for a minute. |
 
@@ -464,7 +467,19 @@ Things worth knowing:
 
 ## Cost
 
-Cost is pay-per-use and idles near zero: on-demand DynamoDB, Lambda, HTTP API, CloudFront's free tier. The pieces that grow with real activity are Bedrock (one call per incident plus one per week), Athena queries (including the daily Parquet compaction: one Lambda run and a few Athena queries a day, cents per month), and CloudTrail and AWS Config data if you enable them. In the author's test account the whole stack cost a few US dollars in a month of testing, including the Config recorder. An AWS Budget (`monthly_budget_usd`, default 5, applied to the whole account) emails you before it gets out of hand, and CloudWatch alarms watch the API, the Lambda errors, the errors the pipeline handles itself, the dead-letter queue, the daily compaction and the PDF renderer. CloudWatch includes 10 alarms in its free tier and this stack defines 17, so expect about USD 0.70 a month for the other seven (the queue and the custom metric are near zero at this volume). The weekly PDF adds little: the ECR repository holds about 0.5 GB of image (about USD 0.05 a month), CodeBuild runs only when the renderer sources change (about USD 0.03 per build), and the renderer Lambda and the reports bucket are negligible at one report a week. Check the AWS pricing pages for your region before leaving it running.
+Cost is pay-per-use and idles near zero: on-demand DynamoDB, Lambda, HTTP API, CloudFront's free tier. The pieces that grow with real activity are Bedrock (one call per incident plus one per week), Athena queries (including the daily Parquet compaction: one Lambda run and a few Athena queries a day, cents per month), and CloudTrail and AWS Config data if you enable them. An AWS Budget (`monthly_budget_usd`, default 5, applied to the whole account) emails you before it gets out of hand.
+
+Recurring fixed costs of the stack itself, at idle:
+
+| Item | Estimate per month |
+|---|---|
+| CloudWatch alarms: 18 defined; the first 10 are free, the other 8 cost USD 0.10 each | USD 0.80 |
+| ECR repository for the report renderer image (about 0.5 GB) | about USD 0.05 |
+| CodeBuild: runs only when the renderer sources change, about USD 0.03 per build | USD 0 when nothing changes |
+| SQS dead-letter queue, custom metric, renderer Lambda, reports bucket | negligible at one report a week |
+| **Fixed total** | **about USD 0.85 to 1** |
+
+The 18 alarms are one for API 5XX, one for API 4XX, one Lambda-errors alarm for each of the 7 API functions, one pipeline-errors alarm for each of the 6 pipeline functions that catch their own errors, and one each for the compaction errors, the PDF renderer errors and the dead-letter queue (2 + 7 + 6 + 3). This is an estimate from public prices, not a bill: confirm it in AWS Billing before leaving the stack running, and check the AWS pricing pages for your region. In the author's test account the whole stack cost a few US dollars in a month of testing, including the Config recorder and Bedrock calls.
 
 ## Security model
 
@@ -489,6 +504,7 @@ The threat model, the accepted Checkov exceptions and the known gaps are in [doc
 | API logic | Exercised locally against mocked DynamoDB: pagination with ties across severities, every filter, invalid input, detail lookup, cache behavior, error responses without internals. The status endpoint has pytest tests in `backend/tests/` (moto): admin and viewer, group claim formats, validation, 404. |
 | Real AWS | `scripts/smoke-test.sh` (auth, status codes, input validation) and `scripts/seed-incidents.sh` (the whole pipeline with synthetic incidents). |
 | Detection and response on real events | Run on 25 Oct 2026 in `us-west-2` with real CloudTrail and Config events. |
+| Validation status | The 1.1 and 1.2 features are deployed (2026-12-05) and covered by pytest tests; which ones are validated end to end on AWS is in the [validation status table](docs/testing.md#validation-status). |
 
 Results of the real-event tests:
 
@@ -518,7 +534,7 @@ The test that exposed a real bug (the detector crashed on denied calls whose `re
 | HTTP API + Cognito JWT authorizer, one admin-only write | Lowest cost and least surface: the API only reads, except the incident status change, which is admin-only, uses its own Lambda with `UpdateItem` only and keeps an audit trail. Authentication is enforced before the Lambda runs. |
 | Dashboard on private S3 + CloudFront with Origin Access Control | The bucket is never public and the security headers are set at the edge. The content security policy allows any API Gateway of the same region in `connect-src` to avoid a circular dependency with the API's CORS settings; the real protection is the JWT. A custom API domain would remove the wildcard. |
 | Caching: `no-cache` with ETags on every object | CloudFront and browsers revalidate on each load, so a deploy is visible immediately without invalidations, and 304 responses keep it cheap. |
-| Alarms on a separate SNS topic | CloudWatch cannot publish to a topic encrypted with the AWS-managed `alias/aws/sns` key; a customer-managed key is planned for 1.1. |
+| Alarms on a separate SNS topic | CloudWatch cannot publish to a topic encrypted with the AWS-managed `alias/aws/sns` key; a customer-managed key is listed as future work in the [roadmap](docs/roadmap.md). |
 | A metric instead of re-raising in the detector | The detector catches every error, so Lambda's own `Errors` metric never fires. Re-raising would make Lambda retry, and a retry adds the score of the same event twice. A one-line CloudWatch Embedded Metric Format log gives the alarm without changing that behavior. |
 | Terraform + Checkov as a merge gate | `main` is protected: PR required, and both `Terraform validate` and `Checkov` must pass. Verified with a deliberately failing PR. Accepted risks are skipped with a written reason. |
 
@@ -536,10 +552,11 @@ Documented deliberately, because a security project that only lists what works i
 - The hourly baseline is unimodal: a user with split shifts (for example 9-14 and 20-23) gets averaged toward an hour they never actually work.
 - The IP signal produces false positives for a single user who legitimately appears under several source IPs (IPv4, IPv6, a privacy relay), confirmed in testing with Safari's "Hide IP from Trackers," which routed console traffic through a Cloudflare relay IP.
 - Rule 3 is triage (it adjusts priority), not detection: it never flags anything Rules 1 and 2 would not already flag, and with self-generated test data its separation power cannot be rigorously measured. The baseline only covers IAM users.
-- AWS WAF, customer-managed KMS keys and S3 access logs are not in 1.0, and Cognito MFA is optional and off by default (Checkov skips are listed in `backend/infra/.checkov.yaml` with reasons). Data is encrypted at rest with AWS-managed keys.
+- AWS WAF, customer-managed KMS keys and S3 access logs are not included (left out to keep the idle cost under USD 1 a month), and Cognito MFA is optional and off by default (Checkov skips are listed in `backend/infra/.checkov.yaml` with reasons). Data is encrypted at rest with AWS-managed keys.
 - The long-lived IAM key used to administer a test account should be replaced by SSO or role-based access in a real environment.
 - The API lists and filters incidents with DynamoDB filter expressions, which is fine at this volume and will need Athena-backed search at scale.
-- Incidents are processed one account and one region at a time; there is no multi-account or multi-region aggregation yet.
+- Incidents are processed one account and one region at a time; there is no multi-account or multi-region aggregation.
+- Not everything is validated end to end on AWS: see the validation status table in [docs/testing.md](docs/testing.md#validation-status).
 
 ## Tech stack
 
@@ -576,30 +593,26 @@ docs/            architecture, api, security, deployment, testing, decisions, ro
 | [api](docs/api.md) | Endpoints (including the admin-only status change), parameters, errors |
 | [security](docs/security.md) | Query-path threat model, authentication, frontend hosting, known gaps |
 | [deployment](docs/deployment.md) | Variables, deploy, first login, verify, tear down, CI |
-| [testing](docs/testing.md) | CI, local Lambda tests, checks and detection tests against real AWS |
+| [testing](docs/testing.md) | Validation status per feature, CI, local Lambda tests, checks and detection tests against real AWS |
 | [decisions](docs/decisions.md) | Numbered decisions for the API, analytics and dashboard |
-| [roadmap](docs/roadmap.md) | 1.0 closing items, 1.1 and 1.2 |
+| [roadmap](docs/roadmap.md) | What 1.0, 1.1 and 1.2 delivered, and the unscheduled future work |
 | [frontend/README](frontend/README.md) | Dashboard structure, configuration and demo mode |
 
 ## Roadmap
 
-**1.0 (deployed and validated):** the stack runs on real AWS (us-west-2), the dashboard is served from a private S3 bucket through CloudFront, and the detection and response paths were tested with real CloudTrail and Config events (StopLogging, DeleteTrail and denied calls; see [Testing](#testing)).
+**1.0 (released):** the stack runs on real AWS (us-west-2), the dashboard is served from a private S3 bucket through CloudFront, and the detection and response paths were tested with real CloudTrail and Config events (StopLogging, DeleteTrail and denied calls; see [Testing](#testing)).
 
-**1.1 (hardening and depth):** WAF, customer-managed KMS keys and S3 access logs, a manual SOAR re-run, Athena-backed search, and the detection improvements below.
+**1.1 (released):** pipeline resilience (error metric and alarms, dead-letter queue, retry limits), daily Parquet compaction with a watermark, and a per-user aggregate score that resists IP rotation, with deduplicated alerts and a correlated incident.
 
-**Detection improvements (1.1 / 1.2):**
+**1.2 (released):** event-sequence rules and the action-diversity bonus, incident status workflow (acknowledge, close, reopen; admin only, audit trail in the incident), System health in Settings (alarms, dead-letter queue, pipeline errors, compaction lag) and weekly PDF reports from a LaTeX template compiled in a container-image Lambda built by CodeBuild. 1.1 and 1.2 were deployed on 2026-12-05; what is still not validated end to end on AWS is listed in the [validation status table](docs/testing.md#validation-status).
 
-- ~~**Score resilient to IP rotation.**~~ Done: aggregate scoring per user, with deduplicated alerts and a correlated incident.
-- ~~**Action-diversity signal.**~~ Done (1.2): bonus at 3 and 5 different actions in a window.
-- ~~**Event-sequence correlation.**~~ Done (1.2): three known chains (`sg-open-ingress`, `defense-evasion-chain`, `recon-then-change`). More chains and tunable values are future work.
-- **Recalibrated severity thresholds** against real traffic, and **MFA-aware scoring**.
-- **Rule 3 baseline improvements.** Group IPv4/IPv6/relay addresses per user, support multimodal schedules, separate weekday/weekend patterns, handle time zones.
-- **SOAR v2 and recovery tags.** Opt-in resource tagging so automated response can safely cover actions currently excluded for being ambiguous. A resource tagged for recovery would have its configuration saved by SIEM Lite and rebuilt if it is deleted or altered. The dashboard already has the Response page and a preview of the protected-resources view; the backend (tag convention, snapshots, restore) is not built.
-- **ML-based anomaly detection**, evaluated only once real account activity exists to train and validate against.
+**Future work (not scheduled).** The project is parked, so none of this has a date. The full list, with the open questions, is in [docs/roadmap.md](docs/roadmap.md). The main items:
 
-**1.2 (done, to be validated on AWS):** weekly PDF reports from a LaTeX template compiled in a container-image Lambda (built by CodeBuild, listed and downloaded from the dashboard). Incident status workflow (acknowledge, close, reopen), admin only, with an audit trail in the incident. Status is operational, so the analytics export is unchanged. **System health** in Settings (alarms, dead-letter queue, pipeline errors, compaction lag), to be validated on AWS.
-
-**Later:** multi-account ingestion, more notification channels, tunable rules from the UI.
+- A Stratus Red Team coverage table (technique by technique: detected, score, response), the top priority.
+- Remote Terraform state and a GitHub Actions deploy with OIDC; SSO or roles instead of a long-lived IAM key.
+- Multi-account ingestion through an AWS Organizations trail.
+- AWS WAF and customer-managed KMS keys (left out to keep the idle cost under USD 1 a month).
+- More sequence chains and Rule 2 on more services; GuardDuty as a source; ML anomaly detection only once real data exists.
 
 ## References
 

@@ -34,6 +34,7 @@ locals {
         health = {}
         actions = {
             INCIDENT_TABLE_NAME = aws_dynamodb_table.incident_reports.name
+            USER_POOL_ID = aws_cognito_user_pool.this.id
         }
         system = {
             CACHE_TABLE_NAME = aws_dynamodb_table.api_cache.name
