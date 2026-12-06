@@ -4,7 +4,7 @@ Each entry: context, decision, alternatives and why they lost, and what it costs
 
 ## 1. Cognito for authentication (not a Terraform-generated API key, not IAM/CLI credentials)
 
-- **Context.** The dashboard needs authenticated users, and 1.1 will add admin-only actions.
+- **Context.** The dashboard needs authenticated users, and admin-only actions came later (decision 19).
 - **Decision.** Cognito user pool with groups `admin` / `viewer`, Authorization Code + PKCE, JWT validated by
   API Gateway.
 - **Alternatives.**
@@ -52,8 +52,8 @@ Each entry: context, decision, alternatives and why they lost, and what it costs
   for. It is valid while the version is unchanged (bounded by `max_age`) or while younger than a 60 s floor.
 - **Why not a fixed TTL only.** A fixed TTL is either stale after an incident or recomputes needlessly when
   nothing changed. Versioning gives both freshness and cheapness, and the floor protects against bursts.
-- **Alternatives.** Atomic counters updated by the stream (exact and O(1), but more moving parts; 1.1 if
-  scale demands it); CloudFront/API Gateway caching (cannot key on data version).
+- **Alternatives.** Atomic counters updated by the stream (exact and O(1), but more moving parts; future
+  work if scale demands it); CloudFront/API Gateway caching (cannot key on data version).
 
 ## 5. Pagination: keyset cursor merged across severities
 
@@ -62,7 +62,7 @@ Each entry: context, decision, alternatives and why they lost, and what it costs
 - **Why.** Offset pagination is unstable while new incidents arrive and O(n) deep in the list. A keyset
   cursor is stable and cheap, and the severity index in the cursor resolves ties on the same second.
 - **Filters** (`ip`, `user`, `technique`) are `FilterExpression`s, bounded by 50 pages. Full-text/ad-hoc
-  search at scale belongs in Athena (1.1).
+  search at scale belongs in Athena (future work).
 - **History.** The dashboard has a feed (latest 15) plus a History section with filters and "Load more", so
   it is not limited to the last N incidents.
 
@@ -95,7 +95,7 @@ policies in one place for audit).
 
 Stage throttling (10 rps, burst 20), Athena cutoff, cache floor, small Lambdas. CloudWatch alarms on API 5XX,
 API 4XX bursts and Lambda errors, and an AWS Budget, notify by email (the alarms use their own SNS topic:
-CloudWatch cannot publish to a topic encrypted with the AWS managed key, and a CMK is 1.1). WAF is 1.1.
+CloudWatch cannot publish to a topic encrypted with the AWS managed key, and a CMK is future work). WAF is future work too.
 
 ## 11. Frontend: static SPA on private S3 + CloudFront
 
@@ -152,8 +152,8 @@ authorization is still flagged by `CKV_AWS_309` instead of being hidden by a bla
 - **What the DLQ adds.** Failures that do escape the handlers (timeouts, crashes, throttling, a bad stream
   record) are retried a bounded number of times and then stored in one SQS dead-letter queue with its own alarm,
   instead of being dropped or, for streams, blocking the shard for a day.
-- **Cost.** SQS and EMF are near zero at this volume. The stack now has 13 CloudWatch alarms; 10 are free, the
-  other three cost about USD 0.30 a month.
+- **Cost.** SQS and EMF are near zero at this volume. The stack had 13 CloudWatch alarms when this was written; it now has 18 (see the README cost section),
+  of which 10 are free.
 
 ## 16. JSON landing, daily Parquet compaction and a watermark union
 
@@ -230,7 +230,7 @@ authorization is still flagged by `CKV_AWS_309` instead of being hidden by a bla
   would need the two items to know about each other; they expire independently and each stream record is handled
   alone, so any such rule would depend on a race. Duplicates are the simple and loss-free choice.
 - **Trade-offs.** The alert email can come from points that no single event caused (the message lists the rules
-  that fired). The rule list is small and fixed; a user-tunable set is a 1.2 product item.
+  that fired). The rule list is small and fixed; a user-tunable set is future work.
 
 ## 19. The incident status lives on the incident item, not in a separate table
 

@@ -1,5 +1,25 @@
 # Testing
 
+## Validation status
+
+State on 2026-12-06. Releases 1.1 and 1.2 were deployed to the owner's AWS account in us-west-2 on 2026-12-05:
+`terraform apply` and the CodeBuild image build succeeded, the dashboard sections (Incidents with status, Settings,
+Reports) load, and the weekly report script produced a report. The checks in the last column have not been run
+end to end on AWS yet; the manual steps for each are in [Against real AWS](#against-real-aws) and the sections after it.
+Update the last column as they are done.
+
+| Feature | Unit tests | Deployed | Validated on AWS |
+|---|---|---|---|
+| Detection and SOAR (StopLogging, DeleteTrail, denied calls) | Yes | Yes | Yes, 2026-10-25 (see the end of this page) |
+| Pipeline resilience (error metric, alarms, dead-letter queue) | Yes | Yes, 2026-12-05 | Pending: alarm and dead-letter queue failure paths |
+| Parquet compaction and watermark | Yes | Yes, 2026-12-05 | Partly, 2026-12-06: the Athena reports over 90 days answer through the new query (JSON side, nothing compacted yet). Backfill and the scan comparison pending |
+| Per-user aggregate score and IP-rotation correlation | Yes | Yes, 2026-12-05 | Pending: real attacks from two IPs |
+| Sequence rules and diversity bonus | Yes | Yes, 2026-12-05 | Pending: a real security group change |
+| Incident status workflow | Yes | Yes, 2026-12-05 | Yes, 2026-12-06: an incident was closed from the dashboard; the list filter and the history show it. The author showed as the Cognito id, fixed to show the e-mail |
+| System health (Settings) | Yes | Yes, 2026-12-05 | Partly, 2026-12-06: dead-letter queue (0), errors in 24 h and the Parquet card read real data; the Alarms card was "Unavailable" (DescribeAlarms denied with alarm ARNs; fixed with `*`). Forced-alarm checks pending |
+| Weekly PDF report | Yes | Yes, 2026-12-05 | Yes, 2026-12-06: report for 2026-11-30 – 2026-12-06 rendered, listed and opened in the dashboard (empty week, no Bedrock call). A week with incidents is pending |
+| Smoke test (`scripts/smoke-test.sh`) after 1.2 | Not applicable | Not applicable | Pending |
+
 ## Automated (CI)
 
 - `terraform validate` (job "Terraform validate")
@@ -13,7 +33,7 @@ deliberately failing PR).
 Unit tests in `backend/tests/` (pytest, moto, no AWS account needed, fake credentials):
 
 ```bash
-pip install pytest moto boto3
+pip install pytest 'moto[cognitoidp]' boto3
 cd backend && python -m pytest tests
 ```
 
@@ -55,7 +75,7 @@ Earlier, the API functions were also exercised by hand against moto, covering:
   after `max_age`
 - error path: 500 with `requestId`, no internals in the body
 
-Unit tests of the Parquet compaction live in `backend/tests` (`pip install pytest moto boto3`, then
+Unit tests of the Parquet compaction live in `backend/tests` (`pip install pytest 'moto[cognitoidp]' boto3`, then
 `cd backend && python -m pytest tests`). They cover the JSON/Parquet range builder (no watermark, range before,
 after and straddling the watermark, empty branches, a literal `day` in every branch of the four reports) and the
 compaction day iteration and watermark rules (resume, first run, failed and timed-out days, early stop, backfill
@@ -75,7 +95,7 @@ Checklist:
    the row → `lastIncidentAt` changes → the dashboard feed and charts refresh.
 5. Bad input: `severity=foo`, `limit=9999`, `days=5`, forged `cursor` → 400.
 6. Throttling: burst above 20 requests → some 429.
-7. Parquet compaction (to be validated on AWS):
+7. Parquet compaction:
    1. After `terraform apply`, run `scripts/seed-incidents.sh`, then `scripts/compact-backfill.sh` and check the
       response (`watermark` = yesterday) and that `s3://<processed>/parquet/day=.../` has `.snappy.parquet` objects.
    2. In the `api_cache` table the item `compaction#watermark` exists and has no `ttl` attribute.
@@ -86,36 +106,36 @@ Checklist:
       time for both tables in your notes (do not expect a large gain at seed volume).
    6. Invoke the weekly summary Lambda and check the report still arrives, as plain text.
    7. Trigger the schedule manually (invoke `<prefix>-compaction` with `{}`) and check the alarm stays quiet.
-8. Incident status (1.2, to be validated on AWS; the handler logic is covered by the moto tests above):
-   - As admin, open an incident in the dashboard, press Acknowledge with a note, then Close, then Reopen. The
-     badge and the history update after each press; reload the page and they are still there. In the
-     Incidents list the Status column shows it, and the Status filter finds it.
-   - Sign in as a user in the `viewer` group: the incident page shows the status and the history but no
-     buttons.
-   - From the command line, with the viewer's access token:
-     `curl -i -X POST "$API/incidents/HIGH/<timestamp>/status" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"status":"closed"}'`
-     returns 403. With no token it returns 401. With the admin's token and `{"status":"closed","severity":"LOW"}`
-     it returns 400, and with a timestamp that does not exist it returns 404.
-   - In the DynamoDB console, check that the item has `status`, `statusUpdatedAt`, `statusUpdatedBy` and
-     `statusHistory`, and that its other attributes did not change. Check in the browser's network tab that the
-     preflight (`OPTIONS`) of the POST succeeds.
-   - Check that the Athena reports are unaffected: the exporter ignores the `MODIFY` stream record.
-9. System health (1.2, to be validated on AWS; the handler logic is covered by the moto tests above):
-   - Open Settings in the dashboard as admin and as viewer: the three cards load (Alarms, Pipeline, Analytics). With all
-     alarms OK it says "All N alarms OK".
-   - `curl -i "$API/system/health" -H "Authorization: Bearer $TOKEN"` returns 200 with the five fields; without a
-     token it returns 401.
-   - Force an alarm: `aws cloudwatch set-alarm-state --alarm-name <prefix>-api-5xx --state-value ALARM --state-reason test`.
-     Within a minute (the answer is cached for 60 s) Settings shows it in red with the reason; it returns to OK by itself
-     at the next evaluation.
-   - Send a message to the pipeline queue (`aws sqs send-message --queue-url <dlq url> --message-body test`): the
-     Pipeline card shows 1 message in red. Purge the queue afterwards (`aws sqs purge-queue`).
-   - Print a pipeline error with the shared helper, or invoke a function with a payload that makes it catch an
-     error: `Errors in the last 24 hours` shows the count for that function.
-   - Check the Analytics card: `Parquet compacted through` is yesterday and `Days behind` is 0 after the daily job.
-   - In the Lambda logs of `<prefix>-api-system`, break one permission in a test (for example detach the SQS statement)
-     and check that only the Pipeline card shows "Unavailable" and the log line has the error type but no ARN.
-10. Weekly PDF report (to be validated on AWS; the handlers and the template are covered by the tests above):
+8. Incident status (1.2; the handler logic is covered by the moto tests above):
+   1. As admin, open an incident in the dashboard, press Acknowledge with a note, then Close, then Reopen. The
+      badge and the history update after each press; reload the page and they are still there. In the
+      Incidents list the Status column shows it, and the Status filter finds it.
+   2. Sign in as a user in the `viewer` group: the incident page shows the status and the history but no
+      buttons.
+   3. From the command line, with the viewer's access token:
+      `curl -i -X POST "$API/incidents/HIGH/<timestamp>/status" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"status":"closed"}'`
+      returns 403. With no token it returns 401. With the admin's token and `{"status":"closed","severity":"LOW"}`
+      it returns 400, and with a timestamp that does not exist it returns 404.
+   4. In the DynamoDB console, check that the item has `status`, `statusUpdatedAt`, `statusUpdatedBy` and
+      `statusHistory`, and that its other attributes did not change. Check in the browser's network tab that the
+      preflight (`OPTIONS`) of the POST succeeds.
+   5. Check that the Athena reports are unaffected: the exporter ignores the `MODIFY` stream record.
+9. System health (1.2; the handler logic is covered by the moto tests above):
+   1. Open Settings in the dashboard as admin and as viewer: the three cards load (Alarms, Pipeline, Analytics). With all
+      alarms OK it says "All N alarms OK".
+   2. `curl -i "$API/system/health" -H "Authorization: Bearer $TOKEN"` returns 200 with the five fields; without a
+      token it returns 401.
+   3. Force an alarm: `aws cloudwatch set-alarm-state --alarm-name <prefix>-api-5xx --state-value ALARM --state-reason test`.
+      Within a minute (the answer is cached for 60 s) Settings shows it in red with the reason; it returns to OK by itself
+      at the next evaluation.
+   4. Send a message to the pipeline queue (`aws sqs send-message --queue-url <dlq url> --message-body test`): the
+      Pipeline card shows 1 message in red. Purge the queue afterwards (`aws sqs purge-queue`).
+   5. Print a pipeline error with the shared helper, or invoke a function with a payload that makes it catch an
+      error: `Errors in the last 24 hours` shows the count for that function.
+   6. Check the Analytics card: `Parquet compacted through` is yesterday and `Days behind` is 0 after the daily job.
+   7. In the Lambda logs of `<prefix>-api-system`, break one permission in a test (for example detach the SQS statement)
+      and check that only the Pipeline card shows "Unavailable" and the log line has the error type but no ARN.
+10. Weekly PDF report (the handlers and the template are covered by the tests above):
    1. First `terraform apply`: the output shows the CodeBuild build running (about 5 to 10 minutes) and ends when it
       succeeds. `aws ecr describe-images --repository-name <prefix>-report-renderer` lists one image whose tag is
       12 hex characters. Run `terraform apply` again: no build starts (the script says the image is already in ECR).
@@ -140,7 +160,7 @@ Checklist:
       to an attachment, not a fetch).
 11. `terraform destroy` (the `processed` bucket is not force-destroyed: empty `parquet/` and `incidents/` first).
 
-### IP rotation and alert dedupe (to be validated on AWS)
+### IP rotation and alert dedupe
 
 In a test account, with a test IAM user, from two different networks (for example home and a phone hotspot or
 VPN):
@@ -158,7 +178,7 @@ VPN):
    appears.
 6. `scripts/seed-incidents.sh` also inserts one correlated incident for the dashboard and exporter.
 
-### Sequence rules (to be validated on AWS)
+### Sequence rules
 
 In a test account, with a test IAM user that may create security groups, in a throwaway VPC (nothing is attached
 to the group, so nothing is really exposed):
@@ -196,9 +216,9 @@ Findings:
 - **Bug found and fixed.** The detector crashed on events with `requestParameters: null` (typical of denied
   calls). Fix: `event['detail'].get('requestParameters') or {}`. The failure was silent, which is why the
   1.1 list included surfacing detector errors, now done: a caught error emits the `SIEMLite/PipelineErrors`
-  metric, which has an alarm (to be validated on AWS).
+  metric, which has an alarm.
 - **Duplicate alerts.** An alert is sent for every event at HIGH or above, so one burst produces several
-  emails. Known; dedupe per window is planned for 1.1.
+  emails. Fixed in 1.1: one alert per severity level and window (see IP rotation and alert dedupe above).
 - **Scores depend on arrival.** A burst of N calls may be scored in partial batches, so intermediate
   scores differ from the final one. The final consolidated score is the reference.
 - **Dashboard hosting.** After `terraform apply` the dashboard works from the CloudFront URL: login through

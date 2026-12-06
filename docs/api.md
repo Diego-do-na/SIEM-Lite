@@ -87,7 +87,7 @@ Pagination notes:
   so no item is repeated or skipped between pages.
 - `ip`, `user`, `technique` and `status` are applied as `FilterExpression` (no secondary index). A search that has to
   read more than 50 pages of the table fails with 400 (`narrow the date range`). For larger volumes the
-  search moves to Athena (1.1).
+  search moves to Athena (future work).
 
 ## `GET /incidents/{severity}/{timestamp}`
 
