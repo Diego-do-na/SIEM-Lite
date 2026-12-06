@@ -67,3 +67,61 @@ resource "aws_cloudwatch_metric_alarm" "api_lambda_errors" {
     treat_missing_data = "notBreaching"
     alarm_actions = [aws_sns_topic.ops.arn]
 }
+
+# The pipeline handlers catch their own errors (a retry would double-count scores), so the built-in
+# Lambda Errors metric never fires for them. They print a PipelineErrors metric instead
+# (CloudWatch Embedded Metric Format, see backend/shared/metrics.py)
+resource "aws_cloudwatch_metric_alarm" "pipeline_errors" {
+    for_each = toset(["detection", "baseline_updater", "incident_consolidator", "incident_exporter", "soar_response"])
+    alarm_name = "${local.prefix}-${replace(each.key, "_", "-")}-pipeline-errors"
+    alarm_description = "The ${each.key} function caught an error and kept going"
+    namespace = "SIEMLite"
+    metric_name = "PipelineErrors"
+    dimensions = {
+        Function = each.key
+    }
+    statistic = "Sum"
+    period = 300
+    evaluation_periods = 1
+    threshold = 1
+    comparison_operator = "GreaterThanOrEqualToThreshold"
+    treat_missing_data = "notBreaching"
+    alarm_actions = [aws_sns_topic.ops.arn]
+}
+
+# The compaction job runs unattended once a day; a failed or timed out run leaves the watermark where it was
+# (the next run retries), but the dashboards slowly lose the Parquet speedup, so it should not go unnoticed
+resource "aws_cloudwatch_metric_alarm" "compaction_errors" {
+    alarm_name = "${local.prefix}-compaction-errors"
+    alarm_description = "The daily Parquet compaction failed"
+    namespace = "AWS/Lambda"
+    metric_name = "Errors"
+    dimensions = {
+        FunctionName = aws_lambda_function.compaction.function_name
+    }
+    statistic = "Sum"
+    period = 86400
+    evaluation_periods = 1
+    threshold = 1
+    comparison_operator = "GreaterThanOrEqualToThreshold"
+    treat_missing_data = "notBreaching"
+    alarm_actions = [aws_sns_topic.ops.arn]
+}
+
+# Anything in the dead-letter queue is an event the pipeline gave up on: it needs a human to look at it
+resource "aws_cloudwatch_metric_alarm" "pipeline_dlq" {
+    alarm_name = "${local.prefix}-pipeline-dlq-not-empty"
+    alarm_description = "The pipeline dead-letter queue has messages: an event failed every retry"
+    namespace = "AWS/SQS"
+    metric_name = "ApproximateNumberOfMessagesVisible"
+    dimensions = {
+        QueueName = aws_sqs_queue.pipeline_dlq.name
+    }
+    statistic = "Maximum"
+    period = 300
+    evaluation_periods = 1
+    threshold = 0
+    comparison_operator = "GreaterThanThreshold"
+    treat_missing_data = "notBreaching"
+    alarm_actions = [aws_sns_topic.ops.arn]
+}

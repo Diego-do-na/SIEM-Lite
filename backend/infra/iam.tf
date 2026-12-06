@@ -1,9 +1,18 @@
 locals {
     lambda_roles = toset([
         "detection", "baseline_updater", "incident_consolidator",
-        "incident_exporter", "weekly_summary", "soar_response",
+        "incident_exporter", "weekly_summary", "soar_response", "compaction",
         "api_incidents", "api_stats", "api_analytics", "api_health"
     ])
+
+    # Glue objects the analytics readers (and the compaction job) may use: the catalog, the database and the two incident tables
+    glue_catalog_arn = "arn:aws:glue:${var.aws_region}:${data.aws_caller_identity.current.account_id}:catalog"
+    glue_incident_resources = [
+        local.glue_catalog_arn,
+        aws_glue_catalog_database.catalog.arn,
+        aws_glue_catalog_table.incidents.arn,
+        aws_glue_catalog_table.incidents_parquet.arn
+    ]
 
     # Bedrock: the inference profile plus the foundation model behind it (any region, since the "us." profile routes across regions)
     bedrock_resources = [
@@ -128,7 +137,7 @@ resource "aws_iam_role_policy" "incident_exporter" {
     policy = data.aws_iam_policy_document.incident_exporter.json
 }
 
-# weekly_summary: queries Athena, reads the processed data, calls Bedrock, publishes the report
+# weekly_summary: queries Athena (JSON and Parquet tables), reads the processed data, calls Bedrock, publishes the report
 data "aws_iam_policy_document" "weekly_summary" {
     statement {
         actions = ["athena:StartQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults"]
@@ -136,15 +145,11 @@ data "aws_iam_policy_document" "weekly_summary" {
     }
     statement {
         actions = ["glue:GetDatabase", "glue:GetTable", "glue:GetPartitions"]
-        resources = [
-            "arn:aws:glue:${var.aws_region}:${data.aws_caller_identity.current.account_id}:catalog",
-            aws_glue_catalog_database.catalog.arn,
-            "arn:aws:glue:${var.aws_region}:${data.aws_caller_identity.current.account_id}:table/${aws_glue_catalog_database.catalog.name}/*"
-        ]
+        resources = local.glue_incident_resources
     }
     statement {
         actions = ["s3:GetObject"]
-        resources = ["${aws_s3_bucket.processed.arn}/*"]
+        resources = ["${aws_s3_bucket.processed.arn}/incidents/*", "${aws_s3_bucket.processed.arn}/parquet/*"]
     }
     statement {
         actions = ["s3:ListBucket"]
@@ -157,6 +162,11 @@ data "aws_iam_policy_document" "weekly_summary" {
     statement {
         actions = ["s3:ListBucket", "s3:GetBucketLocation"]
         resources = [aws_s3_bucket.athena_results.arn]
+    }
+    statement {
+        # Only reads the compaction watermark
+        actions = ["dynamodb:GetItem"]
+        resources = [aws_dynamodb_table.api_cache.arn]
     }
     statement {
         actions = ["sns:Publish"]
@@ -172,6 +182,58 @@ resource "aws_iam_role_policy" "weekly_summary" {
     name = "weekly-summary"
     role = aws_iam_role.lambda["weekly_summary"].id
     policy = data.aws_iam_policy_document.weekly_summary.json
+}
+
+# compaction: runs INSERT INTO incidents_parquet SELECT ... FROM incidents for one day at a time, so it reads incidents/,
+# writes (and, on a re-run, deletes) parquet/, and keeps its watermark in the cache table
+data "aws_iam_policy_document" "compaction" {
+    statement {
+        actions = ["athena:StartQueryExecution", "athena:GetQueryExecution", "athena:StopQueryExecution"]
+        resources = [aws_athena_workgroup.this.arn]
+    }
+    statement {
+        actions = ["glue:GetDatabase", "glue:GetTable", "glue:GetPartitions"]
+        resources = local.glue_incident_resources
+    }
+    statement {
+        actions = ["s3:GetObject"]
+        resources = ["${aws_s3_bucket.processed.arn}/incidents/*"]
+    }
+    statement {
+        actions = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]
+        resources = ["${aws_s3_bucket.processed.arn}/parquet/*"]
+    }
+    statement {
+        actions = ["s3:GetBucketLocation"]
+        resources = [aws_s3_bucket.processed.arn]
+    }
+    statement {
+        actions = ["s3:ListBucket"]
+        resources = [aws_s3_bucket.processed.arn]
+        condition {
+            test = "StringLike"
+            variable = "s3:prefix"
+            values = ["", "incidents", "incidents/*", "parquet", "parquet/*"]
+        }
+    }
+    statement {
+        actions = ["s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload"]
+        resources = ["${aws_s3_bucket.athena_results.arn}/*"]
+    }
+    statement {
+        actions = ["s3:ListBucket", "s3:GetBucketLocation"]
+        resources = [aws_s3_bucket.athena_results.arn]
+    }
+    statement {
+        actions = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
+        resources = [aws_dynamodb_table.api_cache.arn]
+    }
+}
+
+resource "aws_iam_role_policy" "compaction" {
+    name = "compaction"
+    role = aws_iam_role.lambda["compaction"].id
+    policy = data.aws_iam_policy_document.compaction.json
 }
 
 # soar_response: remediates the four critical actions and records what it did
@@ -201,6 +263,29 @@ resource "aws_iam_role_policy" "soar_response" {
     name = "soar-response"
     role = aws_iam_role.lambda["soar_response"].id
     policy = data.aws_iam_policy_document.soar_response.json
+}
+
+# Dead-letter queue: Lambda sends failed async events (destinations, dead_letter_config) and failed stream
+# batches with the role of the function itself. The API functions are synchronous, so they do not get this
+locals {
+    dlq_roles = toset([
+        "detection", "baseline_updater", "soar_response", "weekly_summary",
+        "incident_consolidator", "incident_exporter", "compaction"
+    ])
+}
+
+data "aws_iam_policy_document" "dlq_send" {
+    statement {
+        actions = ["sqs:SendMessage"]
+        resources = [aws_sqs_queue.pipeline_dlq.arn]
+    }
+}
+
+resource "aws_iam_role_policy" "dlq_send" {
+    for_each = local.dlq_roles
+    name = "dlq-send"
+    role = aws_iam_role.lambda[each.key].id
+    policy = data.aws_iam_policy_document.dlq_send.json
 }
 
 # API functions: read-only access to the incidents, one policy per function
@@ -251,15 +336,11 @@ data "aws_iam_policy_document" "api_analytics" {
     }
     statement {
         actions = ["glue:GetDatabase", "glue:GetTable", "glue:GetPartitions"]
-        resources = [
-            "arn:aws:glue:${var.aws_region}:${data.aws_caller_identity.current.account_id}:catalog",
-            aws_glue_catalog_database.catalog.arn,
-            "arn:aws:glue:${var.aws_region}:${data.aws_caller_identity.current.account_id}:table/${aws_glue_catalog_database.catalog.name}/*"
-        ]
+        resources = local.glue_incident_resources
     }
     statement {
         actions = ["s3:GetObject"]
-        resources = ["${aws_s3_bucket.processed.arn}/*"]
+        resources = ["${aws_s3_bucket.processed.arn}/incidents/*", "${aws_s3_bucket.processed.arn}/parquet/*"]
     }
     statement {
         actions = ["s3:ListBucket"]

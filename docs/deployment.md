@@ -25,6 +25,8 @@ Copy `backend/infra/terraform.tfvars.example` to `terraform.tfvars` (git-ignored
 | `dashboard_origins` | `["http://localhost:5173"]` | Origins allowed by CORS and by the Cognito callback/logout URLs |
 | `monthly_budget_usd` | `5` | Account-wide monthly budget; emails `alert_email` at 80% actual and 100% forecast |
 | `enable_cli_auth` | `false` | Tokens via CLI, only for testing with `scripts/smoke-test.sh`. Keep `false` for anything shared |
+| `log_retention_days` | `30` | Retention of the Lambda log groups; must be a value CloudWatch Logs accepts (validated) |
+| `cognito_mfa` | `"OFF"` | `"OFF"`, `"OPTIONAL"` or `"ON"`. `"ON"` makes every user set up an authenticator app at the next sign-in; recommended for shared deployments. With `enable_cli_auth` and MFA `ON`, the admin password flow used by the smoke test may not work (to be validated), so test with `OFF` |
 
 ## Deploy
 
@@ -36,6 +38,18 @@ terraform plan
 terraform apply
 terraform output
 ```
+
+After the first apply, compact the existing days into Parquet once (the daily schedule would otherwise do it
+about 10 days per run, with analytics falling back to JSON for the days not compacted yet):
+
+```bash
+../../scripts/compact-backfill.sh                      # from the watermark (or 90 days back) up to yesterday
+../../scripts/compact-backfill.sh 2026-01-01 2026-03-31   # or an explicit range (UTC dates)
+```
+
+It is safe to repeat. Until the watermark exists, every query reads the JSON table only, so nothing breaks if
+you skip this step. After compaction, `../../scripts/measure-athena-scan.sh FROM TO` compares what Athena scans on
+`incidents` and `incidents_parquet` for a range of compacted days.
 
 Outputs used later: `api_url`, `cognito_user_pool_id`, `cognito_client_id`, `cognito_login_url`, `frontend_url`.
 
@@ -114,8 +128,16 @@ aws s3 rm s3://<processed bucket> --recursive
 terraform destroy
 ```
 
-CloudWatch log groups that Lambda creates by itself (`/aws/lambda/<function>`) are not managed by
-Terraform and stay behind; delete them by hand if you want the account clean.
+The Lambda log groups (`/siem-lite/<prefix>/<function>`) are managed by Terraform and are removed by `destroy`.
+
+If the stack was deployed before this change, Lambda had created `/aws/lambda/<function>` groups by itself (no
+expiry, outside Terraform). After `apply` the functions write to the new groups, so the old ones are unused and
+can be deleted by hand:
+
+```bash
+aws logs describe-log-groups --log-group-name-prefix /aws/lambda/<prefix>- --query 'logGroups[].logGroupName'
+aws logs delete-log-group --log-group-name /aws/lambda/<function>   # one per function
+```
 
 ## CI
 

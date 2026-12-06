@@ -1,7 +1,7 @@
 locals {
     runtime = "python3.14"
-    functions_with_shared = toset(["detection", "baseline_updater", "incident_consolidator"])
-    functions_standalone = toset(["incident_exporter", "weekly_summary", "soar_response"])
+    functions_with_shared = toset(["detection", "baseline_updater", "incident_consolidator", "weekly_summary"])
+    functions_standalone = toset(["incident_exporter", "soar_response", "compaction"])
     functions_api = toset(["incidents", "stats", "analytics", "health"])
 
     # API Gateway gives up at 30 seconds, so analytics (it may wait for Athena) stays just under
@@ -25,6 +25,7 @@ locals {
             CACHE_TABLE_NAME = aws_dynamodb_table.api_cache.name
             ATHENA_DATABASE = aws_glue_catalog_database.catalog.name
             ATHENA_TABLE = aws_glue_catalog_table.incidents.name
+            ATHENA_PARQUET_TABLE = aws_glue_catalog_table.incidents_parquet.name
             ATHENA_WORKGROUP = aws_athena_workgroup.this.name
         }
         health = {}
@@ -89,6 +90,16 @@ resource "aws_lambda_function" "detection" {
     filename = data.archive_file.with_shared["detection"].output_path
     source_code_hash = data.archive_file.with_shared["detection"].output_base64sha256
 
+    logging_config {
+        log_format = "Text"
+        log_group = aws_cloudwatch_log_group.lambda["detection"].name
+    }
+
+    # Async invocation: an event that fails every attempt is kept in the queue
+    dead_letter_config {
+        target_arn = aws_sqs_queue.pipeline_dlq.arn
+    }
+
     environment {
         variables = {
             THRESHOLD_TABLE_NAME = aws_dynamodb_table.threshold_tracker.name
@@ -105,6 +116,9 @@ resource "aws_lambda_function" "detection" {
             BASELINE_M_MAX = tostring(var.baseline_m_max)
         }
     }
+
+    # The role must be allowed to send to the queue before Lambda validates the configuration
+    depends_on = [aws_iam_role_policy.dlq_send]
 }
 
 resource "aws_lambda_function" "baseline_updater" {
@@ -117,6 +131,16 @@ resource "aws_lambda_function" "baseline_updater" {
     filename = data.archive_file.with_shared["baseline_updater"].output_path
     source_code_hash = data.archive_file.with_shared["baseline_updater"].output_base64sha256
 
+    logging_config {
+        log_format = "Text"
+        log_group = aws_cloudwatch_log_group.lambda["baseline_updater"].name
+    }
+
+    # Async invocation: an event that fails every attempt is kept in the queue
+    dead_letter_config {
+        target_arn = aws_sqs_queue.pipeline_dlq.arn
+    }
+
     environment {
         variables = {
             BASELINE_TABLE_NAME = aws_dynamodb_table.behavior_baseline.name
@@ -127,9 +151,13 @@ resource "aws_lambda_function" "baseline_updater" {
             BASELINE_IP_BUMP_NEW_RANGE = tostring(var.baseline_ip_bump_new_range)
         }
     }
+
+    # The role must be allowed to send to the queue before Lambda validates the configuration
+    depends_on = [aws_iam_role_policy.dlq_send]
 }
 
 resource "aws_lambda_function" "incident_consolidator" {
+    # checkov:skip=CKV_AWS_116:Invoked by a DynamoDB stream, not asynchronously. A Lambda DLQ does not apply; failed batches go to the event source mapping on_failure destination (the pipeline DLQ)
     function_name = "${local.prefix}-incident-consolidator"
     role = aws_iam_role.lambda["incident_consolidator"].arn
     runtime = local.runtime
@@ -138,6 +166,11 @@ resource "aws_lambda_function" "incident_consolidator" {
     memory_size = 128
     filename = data.archive_file.with_shared["incident_consolidator"].output_path
     source_code_hash = data.archive_file.with_shared["incident_consolidator"].output_base64sha256
+
+    logging_config {
+        log_format = "Text"
+        log_group = aws_cloudwatch_log_group.lambda["incident_consolidator"].name
+    }
 
     environment {
         variables = {
@@ -148,6 +181,7 @@ resource "aws_lambda_function" "incident_consolidator" {
 }
 
 resource "aws_lambda_function" "incident_exporter" {
+    # checkov:skip=CKV_AWS_116:Invoked by a DynamoDB stream, not asynchronously. A Lambda DLQ does not apply; failed batches go to the event source mapping on_failure destination (the pipeline DLQ)
     function_name = "${local.prefix}-incident-exporter"
     role = aws_iam_role.lambda["incident_exporter"].arn
     runtime = local.runtime
@@ -156,6 +190,11 @@ resource "aws_lambda_function" "incident_exporter" {
     memory_size = 128
     filename = data.archive_file.standalone["incident_exporter"].output_path
     source_code_hash = data.archive_file.standalone["incident_exporter"].output_base64sha256
+
+    logging_config {
+        log_format = "Text"
+        log_group = aws_cloudwatch_log_group.lambda["incident_exporter"].name
+    }
 
     environment {
         variables = {
@@ -172,19 +211,71 @@ resource "aws_lambda_function" "weekly_summary" {
     handler = "handler.lambda_handler"
     timeout = 30
     memory_size = 128
-    filename = data.archive_file.standalone["weekly_summary"].output_path
-    source_code_hash = data.archive_file.standalone["weekly_summary"].output_base64sha256
+    filename = data.archive_file.with_shared["weekly_summary"].output_path
+    source_code_hash = data.archive_file.with_shared["weekly_summary"].output_base64sha256
+
+    logging_config {
+        log_format = "Text"
+        log_group = aws_cloudwatch_log_group.lambda["weekly_summary"].name
+    }
+
+    # Async invocation: an event that fails every attempt is kept in the queue
+    dead_letter_config {
+        target_arn = aws_sqs_queue.pipeline_dlq.arn
+    }
 
     environment {
         variables = {
             SNS_TOPIC_ARN = aws_sns_topic.alerts.arn
             ATHENA_DATABASE = aws_glue_catalog_database.catalog.name
             ATHENA_TABLE = aws_glue_catalog_table.incidents.name
+            ATHENA_PARQUET_TABLE = aws_glue_catalog_table.incidents_parquet.name
+            CACHE_TABLE_NAME = aws_dynamodb_table.api_cache.name
             ATHENA_OUTPUT_LOCATION = "s3://${aws_s3_bucket.athena_results.bucket}/"
             ATHENA_WORKGROUP = aws_athena_workgroup.this.name
             BEDROCK_MODEL_ID = var.bedrock_model_id
         }
     }
+
+    # The role must be allowed to send to the queue before Lambda validates the configuration
+    depends_on = [aws_iam_role_policy.dlq_send]
+}
+
+# Daily job: copies each finished day of incidents/ to Parquet and moves the watermark in the api_cache table
+resource "aws_lambda_function" "compaction" {
+    function_name = "${local.prefix}-compaction"
+    role = aws_iam_role.lambda["compaction"].arn
+    runtime = local.runtime
+    handler = "handler.lambda_handler"
+    timeout = 300
+    memory_size = 128
+    filename = data.archive_file.standalone["compaction"].output_path
+    source_code_hash = data.archive_file.standalone["compaction"].output_base64sha256
+
+    logging_config {
+        log_format = "Text"
+        log_group = aws_cloudwatch_log_group.lambda["compaction"].name
+    }
+
+    # Scheduled (async) invocation: a run that fails every attempt is kept in the queue
+    dead_letter_config {
+        target_arn = aws_sqs_queue.pipeline_dlq.arn
+    }
+
+    environment {
+        variables = {
+            ATHENA_DATABASE = aws_glue_catalog_database.catalog.name
+            ATHENA_TABLE = aws_glue_catalog_table.incidents.name
+            ATHENA_PARQUET_TABLE = aws_glue_catalog_table.incidents_parquet.name
+            ATHENA_WORKGROUP = aws_athena_workgroup.this.name
+            PROCESSED_BUCKET_NAME = aws_s3_bucket.processed.bucket
+            WATERMARK_TABLE = aws_dynamodb_table.api_cache.name
+            WATERMARK_KEY = "compaction#watermark"
+        }
+    }
+
+    # The role must be allowed to send to the queue before Lambda validates the configuration
+    depends_on = [aws_iam_role_policy.dlq_send]
 }
 
 resource "aws_lambda_function" "soar_response" {
@@ -197,11 +288,24 @@ resource "aws_lambda_function" "soar_response" {
     filename = data.archive_file.standalone["soar_response"].output_path
     source_code_hash = data.archive_file.standalone["soar_response"].output_base64sha256
 
+    logging_config {
+        log_format = "Text"
+        log_group = aws_cloudwatch_log_group.lambda["soar_response"].name
+    }
+
+    # Async invocation: an event that fails every attempt is kept in the queue
+    dead_letter_config {
+        target_arn = aws_sqs_queue.pipeline_dlq.arn
+    }
+
     environment {
         variables = {
             THRESHOLD_TABLE_NAME = aws_dynamodb_table.threshold_tracker.name
         }
     }
+
+    # The role must be allowed to send to the queue before Lambda validates the configuration
+    depends_on = [aws_iam_role_policy.dlq_send]
 }
 
 # Streams triggers: the function is invoked by DynamoDB, not by EventBridge
@@ -210,6 +314,17 @@ resource "aws_lambda_event_source_mapping" "incident_consolidator" {
     function_name = aws_lambda_function.incident_consolidator.arn
     starting_position = "LATEST"
     batch_size = 1
+
+    # Without these two limits a poisoned record is retried until it expires (up to a day) and blocks the shard.
+    # After 3 retries the record metadata goes to the dead-letter queue and the stream moves on
+    maximum_retry_attempts = 3
+    bisect_batch_on_function_error = true
+
+    destination_config {
+        on_failure {
+            destination_arn = aws_sqs_queue.pipeline_dlq.arn
+        }
+    }
 
     # Only real TTL expirations: removals done by the DynamoDB service itself
     filter_criteria {
@@ -225,7 +340,7 @@ resource "aws_lambda_event_source_mapping" "incident_consolidator" {
     }
 
     # The role must be allowed to read the stream before the mapping is created
-    depends_on = [aws_iam_role_policy.incident_consolidator]
+    depends_on = [aws_iam_role_policy.incident_consolidator, aws_iam_role_policy.dlq_send]
 }
 
 resource "aws_lambda_event_source_mapping" "incident_exporter" {
@@ -234,10 +349,44 @@ resource "aws_lambda_event_source_mapping" "incident_exporter" {
     starting_position = "LATEST"
     batch_size = 100
 
-    depends_on = [aws_iam_role_policy.incident_exporter]
+    # Same as the consolidator mapping: bisecting isolates the one record that fails inside a batch of 100
+    maximum_retry_attempts = 3
+    bisect_batch_on_function_error = true
+
+    destination_config {
+        on_failure {
+            destination_arn = aws_sqs_queue.pipeline_dlq.arn
+        }
+    }
+
+    depends_on = [aws_iam_role_policy.incident_exporter, aws_iam_role_policy.dlq_send]
+}
+
+# Async invocations (EventBridge, the detection function calling SOAR). An event that fails every attempt goes to
+# the dead-letter queue set on each function (one message per failure, with the error in its attributes).
+# Detection gets no retries: it swallows its own errors, so it only fails on a timeout or crash, possibly after
+# the tracker update, and a retry would add the same score twice
+resource "aws_lambda_function_event_invoke_config" "async" {
+    for_each = {
+        detection = 0
+        baseline_updater = 2
+        soar_response = 2
+        weekly_summary = 2
+    }
+    function_name = "${local.prefix}-${replace(each.key, "_", "-")}"
+    maximum_retry_attempts = each.value
+
+    depends_on = [
+        aws_lambda_function.detection,
+        aws_lambda_function.baseline_updater,
+        aws_lambda_function.soar_response,
+        aws_lambda_function.weekly_summary,
+        aws_iam_role_policy.dlq_send
+    ]
 }
 
 resource "aws_lambda_function" "api" {
+    # checkov:skip=CKV_AWS_116:Invoked synchronously by API Gateway, the caller gets the error and decides to retry. A DLQ only applies to asynchronous invocations
     for_each = local.functions_api
     function_name = "${local.prefix}-api-${each.key}"
     role = aws_iam_role.lambda["api_${each.key}"].arn
@@ -247,6 +396,11 @@ resource "aws_lambda_function" "api" {
     memory_size = 128
     filename = data.archive_file.api[each.key].output_path
     source_code_hash = data.archive_file.api[each.key].output_base64sha256
+
+    logging_config {
+        log_format = "Text"
+        log_group = aws_cloudwatch_log_group.lambda["api-${each.key}"].name
+    }
 
     dynamic "environment" {
         for_each = length(local.api_function_env[each.key]) > 0 ? [1] : []

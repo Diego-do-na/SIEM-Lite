@@ -2,9 +2,18 @@ resource "aws_cognito_user_pool" "this" {
     name = "${local.prefix}-users"
     username_attributes = ["email"]
     auto_verified_attributes = ["email"]
-    mfa_configuration = "OFF"
+    mfa_configuration = var.cognito_mfa
     # Keeps terraform destroy working in test deployments
     deletion_protection = "INACTIVE"
+
+    # Authenticator apps (TOTP) only: no SMS, so no SNS spend limits or phone numbers to manage.
+    # The block is only sent when MFA is OPTIONAL or ON, so a pool with MFA off never carries a second factor setting
+    dynamic "software_token_mfa_configuration" {
+        for_each = var.cognito_mfa == "OFF" ? [] : [1]
+        content {
+            enabled = true
+        }
+    }
 
     admin_create_user_config {
         # Nobody can sign up on their own: the admin is created below, any other user is created by an admin

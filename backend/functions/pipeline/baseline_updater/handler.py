@@ -7,7 +7,7 @@ from decimal import Decimal
 import boto3
 from botocore.exceptions import ClientError
 
-from shared import scoring, behavior_baseline
+from shared import scoring, behavior_baseline, metrics
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -136,3 +136,4 @@ def lambda_handler(event, context):
         # Sanitized log; errors are swallowed to avoid EventBridge retries
         code = e.response.get('Error', {}).get('Code') if isinstance(e, ClientError) else type(e).__name__
         logger.error(f"Baseline update failed: {code}")
+        metrics.emit_error("baseline_updater")

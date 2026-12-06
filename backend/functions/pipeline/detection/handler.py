@@ -6,7 +6,7 @@ import time
 import boto3
 from boto3.dynamodb.conditions import Key
 
-from shared import scoring, behavior_baseline
+from shared import scoring, behavior_baseline, metrics
 
 # Initialize the DynamoDB resource and the SNS client. The DynamoDB table name and the SNS topic ARN are retrieved from environment variables.
 dynamodb = boto3.resource('dynamodb')
@@ -75,6 +75,7 @@ def get_behavior_multiplier(user_identity, event_time, source_ip, is_critical):
 
     except Exception as e:
         logger.error(f"Baseline lookup failed: {type(e).__name__}")
+        metrics.emit_error("detection")
         return 1.0
 
 
@@ -290,6 +291,7 @@ def lambda_handler(event, context):
 
     except Exception as e:
         logger.error(f"Error in lambda_handler: {str(e)}")
+        metrics.emit_error("detection")
         return {
             'message': 'Internal Server Error'
         }

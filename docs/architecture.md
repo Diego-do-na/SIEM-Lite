@@ -25,6 +25,9 @@ flowchart LR
         EXP --> RAW[(S3 raw)]
         EXP --> PROC[(S3 processed<br/>JSON Lines)]
         PROC --> GLUE[Glue Data Catalog<br/>partition projection]
+        PROC --> CMP[Lambda compaction<br/>daily 00:30 UTC]
+        CMP --> PQ[(S3 processed<br/>parquet/)]
+        PQ --> GLUE
         GLUE --> ATH[Athena]
         ATH --> WSUM[Lambda weekly_summary] --> SNS2[SNS weekly report]
     end
@@ -61,8 +64,37 @@ This document covers what sits behind the incident table.
    query, no crawler and no `MSCK REPAIR`), so a new object is queryable as soon as it lands.
 5. The dashboard polls `GET /stats`; when `lastIncidentAt` changes it reloads the feed and the analytics.
 
-Result: the analytics are as fresh as the last incident, and there is no second copy of the same data in
-two formats (raw is the source of truth, processed is the curated projection).
+Result: the analytics are as fresh as the last incident (raw is the source of truth, processed is the curated
+projection).
+
+### Parquet compaction and the watermark
+
+JSON lines are the landing format: they make new incidents queryable within seconds. Once a day is over, a
+daily job turns it into Parquet:
+
+1. The Lambda `compaction` runs at 00:30 UTC (EventBridge `cron(30 0 * * ? *)`). It reads the **watermark**, the
+   last day already compacted, stored as the item `compaction#watermark` in the `api_cache` table (no `ttl`
+   attribute, so it never expires, and the API cache logic only touches its own keys).
+2. For each day from watermark + 1 up to yesterday (UTC; the very first run starts 90 days back, the longest
+   analytics window) it deletes `parquet/day=D/`, runs `INSERT INTO incidents_parquet SELECT <columns>, day FROM
+   incidents WHERE day = 'D'`, waits for Athena, and only then moves the watermark to D. A day with no
+   incidents advances too. A failed or timed-out day (the query is stopped) leaves the watermark, and the next
+   run retries it, so re-runs are idempotent. With less than 60 s left the Lambda stops without failing and the
+   next run continues.
+3. `incidents_parquet` is a second Glue table with the same columns, Snappy-compressed Parquet under
+   `s3://<processed>/parquet/` and the same `day` partition projection.
+4. Readers (the four analytics reports and `weekly_summary`) read the watermark W and build the source in
+   Python: `incidents_parquet` for `day BETWEEN start AND least(end, W)` `UNION ALL` `incidents` for `day
+   BETWEEN greatest(start, W+1) AND end`, with literal dates in both branches so partition pruning still works. A
+   branch with an empty range is left out, and with no watermark (or if reading it fails) only the JSON table
+   is queried, which is always complete. The JSON lines are never deleted, so the watermark can only make
+   queries faster, never wrong. The cache version rule is unchanged.
+
+A manual backfill (`scripts/compact-backfill.sh [FROM] [TO]`) passes `{"from", "to"}` to the same function. The
+range never goes past yesterday, and the watermark moves only over a contiguous run (a backfill of days before
+it compacts them again without moving it backwards; a range that leaves a gap compacts its days but does not
+claim the days in between). Re-compacting a day at or before the watermark briefly leaves that day empty in
+Parquet, so run backfills when nobody is looking at the dashboard.
 
 ## Query path
 
@@ -94,9 +126,9 @@ steady-state cost of polling is four one-item reads.
 ```
 backend/
   functions/
-    pipeline/      detection, baseline_updater, soar_response, consolidator, incident_exporter, weekly_summary
+    pipeline/      detection, baseline_updater, soar_response, consolidator, incident_exporter, weekly_summary, compaction
     api/           incidents, stats, analytics, health
-  shared/          api_utils.py (responses, cursor, cache rule, counts)
+  shared/          api_utils.py (responses, cursor, cache rule, counts), incident_query.py (JSON/Parquet union by watermark)
   infra/           one .tf per service (api, athena, cognito, dynamodb, glue, iam, lambda, s3, sns, ...)
 frontend/          static dashboard
 docs/
@@ -110,9 +142,24 @@ Everything is pay-per-use and idle-free; the target is under USD 1 per month at 
 |---|---|
 | Athena | USD 5/TB scanned, 10 MB minimum per query, about USD 0.00005 per query |
 | Incremental ETL (one small Lambda invocation per incident + S3 PUTs) | about USD 0.04/month for ~100 medium and ~3 critical incidents |
+| Parquet compaction (one Lambda run + a few Athena queries per day) | cents per month |
 | Previous design (weekly Glue job + crawler) | about USD 0.3 to 0.5/month, plus stale data |
 | API Gateway, Lambda, DynamoDB on-demand, Cognito | inside or near the free tier at this volume |
 | Bedrock | the main variable cost; one call per incident plus one weekly summary |
 
 Guard rails: Athena per-query scan cutoff (1 GiB), API throttling (10 rps, burst 20), cache floor of 60 s,
-CloudWatch alarms (API 5XX/4XX, Lambda errors) and an AWS Budget, all emailing `alert_email`.
+CloudWatch alarms (API 5XX/4XX, Lambda errors, pipeline errors, dead-letter queue) and an AWS Budget, all emailing `alert_email`.
+
+Failure handling of the pipeline:
+
+- **Caught errors are counted.** The detector, baseline updater, consolidator, exporter and SOAR handlers catch
+  their own errors on purpose (re-raising would make Lambda retry and add the same score twice). Each one prints
+  a CloudWatch Embedded Metric Format line (`SIEMLite/PipelineErrors`, dimension `Function`), and one alarm per
+  function fires on the first error in 5 minutes.
+- **One dead-letter queue** (`<prefix>-pipeline-dlq`, SQS-managed encryption, 14 days) collects what still fails after
+  the retries: EventBridge targets (3 retries, 1 hour), asynchronous Lambda invocations (2 retries; none for detection, because a retry after a timeout could add the same score twice) and the two
+  DynamoDB stream mappings (3 retries, failing batches are split to isolate the bad record). Stream failures
+  store the record's position (metadata), not its content; the record is read back from the table. An alarm fires
+  when the queue is not empty.
+- **Logs.** Each function writes to `/siem-lite/<prefix>/<function>`, a log group managed by Terraform with
+  `log_retention_days` (default 30).

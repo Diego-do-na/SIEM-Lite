@@ -19,6 +19,12 @@ config_client = boto3.client('config')
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
+def emit_error():
+    # CloudWatch Embedded Metric Format line: Lambda turns it into the SIEMLite/PipelineErrors metric.
+    # Same as shared/metrics.py, inlined because this function is zipped without shared/
+    print(json.dumps({"_aws": {"Timestamp": int(time.time() * 1000), "CloudWatchMetrics": [{"Namespace": "SIEMLite", "Dimensions": [["Function"]], "Metrics": [{"Name": "PipelineErrors", "Unit": "Count"}]}]}, "Function": "soar_response", "PipelineErrors": 1}))
+
+
 def lambda_handler(event, context):
     try:
         # Extracting relevant information from the event payload sent by the detection Lambda
@@ -65,6 +71,7 @@ def lambda_handler(event, context):
                 action_success = False
                 action_detail = f"Failed to restart logging: {str(e)}"
                 logger.error(action_detail)
+                emit_error()
 
         # KMS defensive actions: If the event is a DisableKey or ScheduleKeyDeletion action, we attempt to re-enable the key or cancel its deletion.
         elif event_name in ["DisableKey", "ScheduleKeyDeletion"]:
@@ -81,6 +88,7 @@ def lambda_handler(event, context):
                 action_success = False
                 action_detail = f"Failed to perform SOAR action: {str(e)}"
                 logger.error(action_detail)
+                emit_error()
         
         # DeleteTrail defensive action: If the event is a DeleteTrail action, we attempt to recreate the trail with the same configuration.
         elif event_name == "DeleteTrail":
@@ -122,10 +130,12 @@ def lambda_handler(event, context):
                         action_success = False
                         action_detail = f"Failed to recreate or start trail: {str(e)}"
                         logger.error(action_detail)
+                        emit_error()
             except Exception as e:
                 action_success = False
                 action_detail = f"Failed to get configuration history: {str(e)}"
                 logger.error(action_detail)
+                emit_error()
 
         # The summary of the defensive action taken is recorded in the DynamoDB table for future reference and auditing.
         action_record = {
@@ -163,6 +173,7 @@ def lambda_handler(event, context):
 
     except Exception as e:
         logger.error(f"Error in lambda_handler: {str(e)}")
+        emit_error()
         return {
             'message': 'Internal Server Error'
         }

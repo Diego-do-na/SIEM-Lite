@@ -186,6 +186,8 @@ flowchart TD
 
 5. **Incremental analytics** (`incident_exporter`). Every new incident that lands in the permanent table is streamed (Streams `INSERT` only) to S3 twice: a **raw** copy (`year=/month=/day=/<id>.json`, the unmodified record) and a **processed** copy as a single JSON line under `incidents/day=YYYY-MM-DD/<id>.json`. A Glue Data Catalog table with **partition projection** on that one `day` date partition exposes it to Athena: no crawler, no Glue job, no partition-registration step. Every query must filter on `day`; this is enforced in the code that builds the SQL (see [decisions](docs/decisions.md)).
 
+   **Daily Parquet compaction** (`compaction`). A Lambda scheduled at 00:30 UTC copies each finished day to Parquet (`parquet/day=YYYY-MM-DD/`, a second Glue table `incidents_parquet`) with an Athena `INSERT INTO ... SELECT`, and records the last compacted day as a watermark in the cache table. The analytics reports and the weekly summary read Parquet up to the watermark and the JSON lines after it, with a literal `day` filter on both sides. The JSON lines are kept, so a missing watermark only means slower queries, never wrong ones. A backfill script compacts existing data. At low volume the gain is small; `scripts/measure-athena-scan.sh` measures it on your data.
+
 6. **Weekly report** (`weekly_summary`). An EventBridge schedule (Sundays at 07:00 UTC) fires a Lambda that queries Athena for the trailing 7 days, aggregates by severity, source IP and MITRE technique, and, only if there is activity, asks Bedrock for a short executive summary before publishing to SNS. Bedrock receives the aggregates, never raw incident data.
 
 > Resource names carry a configurable prefix (`<project_name>-<environment>`, for example `siem-lite-prod`), so a copy can live next to an existing deployment in the same account.
@@ -292,6 +294,8 @@ All the variables:
 | `dashboard_origins` | `["http://localhost:5173"]` | Extra origins allowed by CORS and by the Cognito redirect (local development). The CloudFront address is added automatically. |
 | `monthly_budget_usd` | `5` | Account-wide monthly budget; emails you at 80% actual and 100% forecast. |
 | `enable_cli_auth` | `false` | Lets you get Cognito tokens from the CLI. Only for `scripts/smoke-test.sh`; keep `false` in anything shared. |
+| `log_retention_days` | `30` | Days the Lambda logs are kept in CloudWatch (any value CloudWatch Logs accepts). Longer retention costs a little more storage. |
+| `cognito_mfa` | `"OFF"` | `"OFF"`, `"OPTIONAL"` or `"ON"`. With `"ON"`, the hosted login asks each user to set up an authenticator app (TOTP) at the next sign-in. Recommended for shared deployments. |
 | `bedrock_model_id` | `us.anthropic.claude-sonnet-4-6` | Model used for the incident narrative and the weekly summary. |
 | `project_name`, `environment` | `siem-lite`, `dev` | Resource name prefix is `<project_name>-<environment>`. |
 | `baseline_*`, `ip_ttl_days` | see `variables.tf` | Rule 3 tuning. |
@@ -341,7 +345,7 @@ aws s3 rm s3://<processed bucket> --recursive
 terraform destroy
 ```
 
-The `raw` and `processed` buckets hold incident data and are deliberately not removed while they contain objects, so empty them first (bucket names are in `terraform output s3_buckets`). If you enabled CloudTrail, Terraform removes the trail only after the rules and Lambdas that would recreate it are gone, so run `destroy` as one command. CloudWatch log groups that Lambda creates on its own (`/aws/lambda/<function>`) are not managed by Terraform; delete them by hand if you want a clean account. More detail in [docs/deployment.md](docs/deployment.md).
+The `raw` and `processed` buckets hold incident data and are deliberately not removed while they contain objects, so empty them first (bucket names are in `terraform output s3_buckets`). If you enabled CloudTrail, Terraform removes the trail only after the rules and Lambdas that would recreate it are gone, so run `destroy` as one command. The Lambda log groups (`/siem-lite/<prefix>/<function>`) are managed by Terraform and removed with it. If you deployed an older version, the `/aws/lambda/<function>` groups that Lambda created by itself are not managed; delete them by hand. More detail in [docs/deployment.md](docs/deployment.md).
 
 ## Try it
 
@@ -364,6 +368,8 @@ export AWS_REGION=us-east-2          # the region you deployed to
 ```
 
 This writes seven incidents (all severities, several source IPs and regions) into the `incident_reports` table. The DynamoDB stream then exports them to S3 exactly like real incidents, so they appear in the dashboard and in Athena. Running it again replaces the previous synthetic incidents.
+
+To exercise the Parquet path, run `../../scripts/compact-backfill.sh` afterwards (it compacts everything up to yesterday; today is compacted by the next scheduled run), then `../../scripts/measure-athena-scan.sh <from> <to>` to compare what Athena scans on the JSON and Parquet tables.
 
 ### Trigger a real detection (test account only)
 
@@ -425,7 +431,7 @@ Things worth knowing:
 
 ## Cost
 
-Cost is pay-per-use and idles near zero: on-demand DynamoDB, Lambda, HTTP API, CloudFront's free tier. The pieces that grow with real activity are Bedrock (one call per incident plus one per week), Athena queries, and CloudTrail and AWS Config data if you enable them. In the author's test account the whole stack cost a few US dollars in a month of testing, including the Config recorder. An AWS Budget (`monthly_budget_usd`, default 5, applied to the whole account) emails you before it gets out of hand, and CloudWatch alarms watch the API and Lambda errors. Check the AWS pricing pages for your region before leaving it running.
+Cost is pay-per-use and idles near zero: on-demand DynamoDB, Lambda, HTTP API, CloudFront's free tier. The pieces that grow with real activity are Bedrock (one call per incident plus one per week), Athena queries (including the daily Parquet compaction: one Lambda run and a few Athena queries a day, cents per month), and CloudTrail and AWS Config data if you enable them. In the author's test account the whole stack cost a few US dollars in a month of testing, including the Config recorder. An AWS Budget (`monthly_budget_usd`, default 5, applied to the whole account) emails you before it gets out of hand, and CloudWatch alarms watch the API, the Lambda errors, the errors the pipeline handles itself, the dead-letter queue and the daily compaction. CloudWatch includes 10 alarms in its free tier and this stack defines 13, so expect about USD 0.30 a month for the other three (the queue and the custom metric are near zero at this volume). Check the AWS pricing pages for your region before leaving it running.
 
 ## Security model
 
@@ -434,6 +440,8 @@ Cost is pay-per-use and idles near zero: on-demand DynamoDB, Lambda, HTTP API, C
 - **Dashboard hosting:** the S3 bucket is private and only reachable through CloudFront (Origin Access Control); TLS is required; responses carry a strict Content-Security-Policy, HSTS, `nosniff`, `X-Frame-Options: DENY`, `no-referrer` and a restrictive Permissions-Policy. The page loads no third-party scripts, styles or fonts.
 - **Browser side:** tokens in `sessionStorage`, all untrusted text rendered with `textContent`, automatic logout after 30 minutes of inactivity.
 - **Least privilege:** one IAM role per Lambda, scoped to the tables, buckets and actions it needs.
+- **Multi-factor authentication:** optional (`cognito_mfa`), authenticator app (TOTP) only. Off by default; `"ON"` is recommended for any shared deployment.
+- **Failure visibility:** the pipeline handlers swallow errors on purpose, so each one also emits a `SIEMLite/PipelineErrors` metric with an alarm. Events that fail every retry (EventBridge, async Lambda, DynamoDB streams) land in a dead-letter queue that has its own alarm.
 - **Data:** encrypted at rest with AWS-managed keys; Bedrock receives incident facts and aggregates, never raw logs.
 - **Supply chain and CI:** no dependencies in the dashboard (nothing to patch), the CI workflow never receives AWS credentials, and every change goes through Terraform validate and Checkov on a protected `main`.
 
@@ -470,13 +478,14 @@ The test that exposed a real bug (the detector crashed on denied calls whose `re
 | Bedrock triage after scoring, never before | The LLM never decides severity: it explains a decision a deterministic engine already made. This keeps the alerting path auditable and removes the LLM as a single point of failure for detection itself. |
 | SOAR scoped to "protect the resource," not "punish the actor" | No credential revocation or user disablement: that requires an identity-governance system with its own blast-radius analysis, out of scope here by design. |
 | SOAR only reports success after verifying the final state | A recreated trail that is not logging is not a remediation. Found as a real bug: `create_trail` does not start logging. |
-| Incremental ETL instead of a weekly Glue batch | The first design batched raw data into Parquet weekly. Replaced by writing one small JSON line per incident at insert time: no job to schedule or fail, data queryable immediately, and at this volume Parquet gives no benefit. Parquet + compaction returns in 1.1 when volume justifies it. |
+| Incremental ETL instead of a weekly Glue batch | The first design batched raw data into Parquet weekly. Replaced by writing one small JSON line per incident at insert time: no job to schedule or fail, data queryable immediately, and at this volume Parquet gives no benefit. Once a day is over, a daily Lambda compacts it into Parquet and a watermark tells readers which table holds which days (JSON stays as the landing format and fallback). The gain at current volume is small and measurable with a script. |
 | One date partition with projection, and a mandatory `day` predicate | Year/month/day projection over several years created thousands of candidate partitions and made queries on seven files take 14 to 100 seconds; a single projected date partition brought them to about a second. Partition pruning has to be a rule, not a habit. |
 | Cache keyed by data version, not only by time | Dashboards re-query constantly; the version (last incident timestamp) invalidates exactly when data changes. A 60 s floor and per-endpoint max age bound staleness and cost. |
 | HTTP API + Cognito JWT authorizer, read-only | Lowest cost and least surface: no writes through the API in 1.0, authentication enforced before the Lambda runs. |
 | Dashboard on private S3 + CloudFront with Origin Access Control | The bucket is never public and the security headers are set at the edge. The content security policy allows any API Gateway of the same region in `connect-src` to avoid a circular dependency with the API's CORS settings; the real protection is the JWT. A custom API domain would remove the wildcard. |
 | Caching: `no-cache` with ETags on every object | CloudFront and browsers revalidate on each load, so a deploy is visible immediately without invalidations, and 304 responses keep it cheap. |
 | Alarms on a separate SNS topic | CloudWatch cannot publish to a topic encrypted with the AWS-managed `alias/aws/sns` key; a customer-managed key is planned for 1.1. |
+| A metric instead of re-raising in the detector | The detector catches every error, so Lambda's own `Errors` metric never fires. Re-raising would make Lambda retry, and a retry adds the score of the same event twice. A one-line CloudWatch Embedded Metric Format log gives the alarm without changing that behavior. |
 | Terraform + Checkov as a merge gate | `main` is protected: PR required, and both `Terraform validate` and `Checkov` must pass. Verified with a deliberately failing PR. Accepted risks are skipped with a written reason. |
 
 ## Known limitations
@@ -487,13 +496,12 @@ Documented deliberately, because a security project that only lists what works i
 - Tested on accounts with no other workload; the noise of a real, actively used account is covered only by what was simulated. The detection paths were validated manually on real AWS (see [Testing](#testing)) rather than by automated end-to-end tests.
 - The tracker key is `(user, sourceIP)`: an attacker who rotates IPs mid-attack currently splits their score across items instead of accumulating it (planned for 1.1).
 - An alert email is sent for every event at High or above, so one burst can produce several emails (deduplication per window is planned).
-- A failure inside the detector (for example, an unexpected event shape) is logged but not surfaced as an alarm yet.
 - Rule 2 covers denied calls on S3, IAM, EC2, KMS and STS only, and security-group changes score but do not trigger an automatic response.
 - Rule 3 has a cold-start blind spot: a brand-new user has a neutral multiplier for their first weeks. Rules 1 and 2 (and the base weights) still protect during that window.
 - The hourly baseline is unimodal: a user with split shifts (for example 9-14 and 20-23) gets averaged toward an hour they never actually work.
 - The IP signal produces false positives for a single user who legitimately appears under several source IPs (IPv4, IPv6, a privacy relay), confirmed in testing with Safari's "Hide IP from Trackers," which routed console traffic through a Cloudflare relay IP.
 - Rule 3 is triage (it adjusts priority), not detection: it never flags anything Rules 1 and 2 would not already flag, and with self-generated test data its separation power cannot be rigorously measured. The baseline only covers IAM users.
-- Cognito MFA, AWS WAF, customer-managed KMS keys, S3 access logs and dead-letter queues are not in 1.0 (Checkov skips are listed in `backend/infra/.checkov.yaml` with reasons). Data is encrypted at rest with AWS-managed keys.
+- AWS WAF, customer-managed KMS keys and S3 access logs are not in 1.0, and Cognito MFA is optional and off by default (Checkov skips are listed in `backend/infra/.checkov.yaml` with reasons). Data is encrypted at rest with AWS-managed keys.
 - The long-lived IAM key used to administer a test account should be replaced by SSO or role-based access in a real environment.
 - The API lists and filters incidents with DynamoDB filter expressions, which is fine at this volume and will need Athena-backed search at scale.
 - Incidents are processed one account and one region at a time; there is no multi-account or multi-region aggregation yet.
@@ -512,10 +520,11 @@ Documented deliberately, because a security project that only lists what works i
 backend/
   functions/
     pipeline/    detection, baseline_updater, soar_response,
-                 incident_consolidator, incident_exporter, weekly_summary
+                 incident_consolidator, incident_exporter, weekly_summary, compaction
     api/         incidents, stats, analytics, health
   shared/        scoring, MITRE map, behavior baseline, API utilities
   infra/         Terraform (one file per resource type) + .checkov.yaml
+  tests/         pytest unit tests (range builder, compaction watermark)
 frontend/        static dashboard (published by Terraform; config.example.js for local use)
 scripts/         smoke-test.sh, seed-incidents.sh, rotate-admin-key.sh
 docs/            architecture, api, security, deployment, testing, decisions, roadmap
@@ -539,7 +548,7 @@ docs/            architecture, api, security, deployment, testing, decisions, ro
 
 **1.0 (deployed and validated):** the stack runs on real AWS (us-west-2), the dashboard is served from a private S3 bucket through CloudFront, and the detection and response paths were tested with real CloudTrail and Config events (StopLogging, DeleteTrail and denied calls; see [Testing](#testing)).
 
-**1.1 (hardening and depth):** Cognito MFA, WAF, customer-managed KMS keys, dead-letter queues and S3 access logs, Parquet with periodic compaction and a backfill script, an admin-only `POST /actions` (acknowledge/close, manual SOAR re-run) with audit trail, Athena-backed search, and the detection improvements below.
+**1.1 (hardening and depth):** WAF, customer-managed KMS keys and S3 access logs, an admin-only `POST /actions` (acknowledge/close, manual SOAR re-run) with audit trail, Athena-backed search, and the detection improvements below.
 
 **Detection improvements (1.1 / 1.2):**
 

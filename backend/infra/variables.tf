@@ -116,6 +116,28 @@ variable "monthly_budget_usd" {
     default = 5
 }
 
+variable "log_retention_days" {
+    description = "Days the Lambda logs are kept in CloudWatch. Must be a value CloudWatch Logs accepts (1, 3, 5, 7, 14, 30, 60, 90, ... 365 ...)"
+    type = number
+    default = 30
+
+    validation {
+        condition = contains([1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653], var.log_retention_days)
+        error_message = "log_retention_days must be one of the retention values CloudWatch Logs supports, for example 7, 14, 30, 90 or 365."
+    }
+}
+
+variable "cognito_mfa" {
+    description = "Multi-factor authentication for the dashboard users: OFF, OPTIONAL or ON. With ON every user sets up an authenticator app (TOTP) at the next sign-in"
+    type = string
+    default = "OFF"
+
+    validation {
+        condition = contains(["OFF", "OPTIONAL", "ON"], var.cognito_mfa)
+        error_message = "cognito_mfa must be OFF, OPTIONAL or ON."
+    }
+}
+
 variable "tags" {
     description = "Common tags applied to all resources"
     type = map(string)

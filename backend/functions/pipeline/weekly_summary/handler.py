@@ -3,12 +3,14 @@ import time
 import json
 import logging
 from collections import Counter
-from datetime import datetime, timezone
 
 import boto3
 
+from shared import incident_query
+
 athena = boto3.client('athena')
 sns = boto3.client('sns')
+cache_table = boto3.resource('dynamodb').Table(os.environ['CACHE_TABLE_NAME'])
 bedrock_runtime = boto3.client('bedrock-runtime', region_name=os.environ['AWS_REGION'], config=boto3.session.Config(
     connect_timeout=5,
     read_timeout=15,
@@ -20,6 +22,7 @@ logger.setLevel(logging.INFO)
 
 ATHENA_DATABASE = os.environ.get('ATHENA_DATABASE')
 ATHENA_TABLE = os.environ.get('ATHENA_TABLE')
+ATHENA_PARQUET_TABLE = os.environ.get('ATHENA_PARQUET_TABLE')
 ATHENA_OUTPUT_LOCATION = os.environ.get('ATHENA_OUTPUT_LOCATION')
 ATHENA_WORKGROUP = os.environ.get('ATHENA_WORKGROUP', 'primary')
 SNS_TOPIC_ARN = os.environ.get('SNS_TOPIC_ARN')
@@ -30,15 +33,22 @@ POLL_INTERVAL_SECONDS = 1
 MAX_POLL_ATTEMPTS = 25  # ~25s max wait for the query
 
 
-def run_athena_query(since_epoch):
-    # `day` is the partition column: filtering on it makes Athena list only those days in S3
-    day = datetime.fromtimestamp(since_epoch, tz=timezone.utc).strftime('%Y-%m-%d')
-    query = (
-        f'SELECT incidentid, severity, globalscore, sourceipaddress, mitretechniques, "timestamp" '
-        f'FROM {ATHENA_TABLE} '
-        f"WHERE day >= '{day}' AND \"timestamp\" >= {since_epoch}"
+def build_query(since_epoch, now_epoch, watermark):
+    # Compacted days come from Parquet, newer days from JSON; every branch filters on the `day` partition column
+    source = incident_query.incidents_source(
+        'incidentid, severity, globalscore, sourceipaddress, mitretechniques, "timestamp"',
+        incident_query.to_day(since_epoch), incident_query.to_day(now_epoch), watermark,
+        ATHENA_TABLE, ATHENA_PARQUET_TABLE, extra_where=f'"timestamp" >= {since_epoch}'
     )
-    
+    return (
+        f'SELECT incidentid, severity, globalscore, sourceipaddress, mitretechniques, "timestamp" '
+        f'FROM {source} AS i'
+    )
+
+
+def run_athena_query(since_epoch):
+    query = build_query(since_epoch, int(time.time()), incident_query.get_watermark(cache_table))
+
     response = athena.start_query_execution(
         QueryString=query,
         WorkGroup=ATHENA_WORKGROUP,
@@ -100,13 +110,15 @@ def build_prompt(aggregates):
     ip_summary = ", ".join(f"{ip} (x{count})" for ip, count in aggregates['top_ips']) or "none"
     technique_summary = ", ".join(f"{t} (x{count})" for t, count in aggregates['top_techniques']) or "none"
 
-    return f"""You are a security analyst writing a weekly executive summary for a SOC team, based on aggregated incident statistics (not raw incident data). Write **three short paragraphs** (1-2 sentences each, no headers or bullet points):
+    return f"""You are a security analyst writing a weekly executive summary for a SOC team, based on aggregated incident statistics (not raw incident data). Write three short paragraphs (1-2 sentences each):
 
 Paragraph 1: overall volume and severity distribution this week.
 Paragraph 2: notable patterns — repeat source IPs, dominant MITRE ATT&CK techniques (use technique names, not just codes).
 Paragraph 3: one concrete recommendation for the team based on these patterns.
 
 Strict rules:
+- Plain text only: no markdown, no asterisks, no headers, no bullet points.
+- Don't infer the actor's intent or motives; describe only what the data shows.
 - Don't invent information not present in the data.
 - Be concise: prioritize precision over length.
 

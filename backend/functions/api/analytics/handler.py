@@ -2,12 +2,12 @@ import os
 import json
 import time
 import logging
-from datetime import datetime, timezone
 from collections import OrderedDict
 
 import boto3
 
 from shared import api_utils as api
+from shared import incident_query
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -18,6 +18,7 @@ cache_table = boto3.resource('dynamodb').Table(os.environ['CACHE_TABLE_NAME'])
 
 ATHENA_DATABASE = os.environ['ATHENA_DATABASE']
 ATHENA_TABLE = os.environ['ATHENA_TABLE']
+ATHENA_PARQUET_TABLE = os.environ['ATHENA_PARQUET_TABLE']
 ATHENA_WORKGROUP = os.environ['ATHENA_WORKGROUP']
 
 ALLOWED_DAYS = (7, 30, 90)
@@ -33,29 +34,37 @@ CACHE_MIN_AGE_SECONDS = 60
 CACHE_TTL_SECONDS = 7 * 24 * 3600
 
 
-def build_query(report, since):
-    # Only 'since' (integer) and the date derived from it are interpolated, both computed here: nothing from the request reaches the SQL text
-    # `day` is the partition column: filtering on it makes Athena list only those days in S3
-    day = datetime.fromtimestamp(since, tz=timezone.utc).strftime('%Y-%m-%d')
-    base = f"FROM {ATHENA_TABLE} WHERE day >= '{day}' AND \"timestamp\" >= {since}"
+def build_query(report, since, now, watermark=None):
+    # Only 'since' / 'now' (integers) and the dates derived from them are interpolated, both computed here: nothing from the request reaches the SQL text
+    # The source is a union of Parquet (compacted days) and JSON (newer days); every branch filters on the `day` partition column
+    columns = {
+        'top-ips': 'sourceipaddress, globalscore',
+        'mitre-techniques': 'mitretechniques',
+        'severity-trend': 'severity, "timestamp"',
+        'score-distribution': 'globalscore'
+    }[report]
+    source = incident_query.incidents_source(
+        columns, incident_query.to_day(since), incident_query.to_day(now), watermark,
+        ATHENA_TABLE, ATHENA_PARQUET_TABLE, extra_where=f'"timestamp" >= {since}'
+    )
 
     queries = {
         'top-ips': (
             f'SELECT sourceipaddress AS ip, count(*) AS incidents, max(globalscore) AS max_score '
-            f'{base} AND sourceipaddress IS NOT NULL GROUP BY 1 ORDER BY incidents DESC, max_score DESC LIMIT 10'
+            f'FROM {source} AS i WHERE sourceipaddress IS NOT NULL GROUP BY 1 ORDER BY incidents DESC, max_score DESC LIMIT 10'
         ),
         'mitre-techniques': (
             f'SELECT technique, count(*) AS incidents '
-            f'FROM {ATHENA_TABLE} CROSS JOIN UNNEST(mitretechniques) AS t(technique) '
-            f"WHERE day >= '{day}' AND \"timestamp\" >= {since} GROUP BY 1 ORDER BY incidents DESC LIMIT 10"
+            f'FROM {source} AS i CROSS JOIN UNNEST(mitretechniques) AS t(technique) '
+            f'GROUP BY 1 ORDER BY incidents DESC LIMIT 10'
         ),
         'severity-trend': (
             f'SELECT cast(date(from_unixtime("timestamp")) AS varchar) AS dt, severity, count(*) AS incidents '
-            f'{base} GROUP BY 1, 2 ORDER BY 1'
+            f'FROM {source} AS i GROUP BY 1, 2 ORDER BY 1'
         ),
         'score-distribution': (
             f'SELECT cast(floor(globalscore / 100) * 100 AS integer) AS bucket_start, count(*) AS incidents '
-            f'{base} GROUP BY 1 ORDER BY 1'
+            f'FROM {source} AS i GROUP BY 1 ORDER BY 1'
         )
     }
     return queries[report]
@@ -138,7 +147,7 @@ def lambda_handler(event, context):
             body['cached'] = True
             return api.response(200, body)
 
-        data = shape(report, run_athena_query(build_query(report, now - days * 24 * 3600)))
+        data = shape(report, run_athena_query(build_query(report, now - days * 24 * 3600, now, incident_query.get_watermark(cache_table))))
         body = {'report': report, 'days': days, 'generatedAt': now, 'version': version, 'cached': False, 'data': data}
 
         cache_table.put_item(Item={

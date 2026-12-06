@@ -19,6 +19,13 @@ The API functions were exercised against moto-mocked DynamoDB, covering:
   after `max_age`
 - error path: 500 with `requestId`, no internals in the body
 
+Unit tests of the Parquet compaction live in `backend/tests` (`pip install pytest moto boto3`, then
+`cd backend && python -m pytest tests`). They cover the JSON/Parquet range builder (no watermark, range before,
+after and straddling the watermark, empty branches, a literal `day` in every branch of the four reports) and the
+compaction day iteration and watermark rules (resume, first run, failed and timed-out days, early stop, backfill
+that never moves the watermark backwards or over a gap, no `ttl` on the item). Athena is stubbed and S3 and
+DynamoDB are moto.
+
 ## Against real AWS
 
 Automated with `scripts/smoke-test.sh` (auth, status codes, input validation) and
@@ -32,7 +39,18 @@ Checklist:
    the row → `lastIncidentAt` changes → the dashboard feed and charts refresh.
 5. Bad input: `severity=foo`, `limit=9999`, `days=5`, forged `cursor` → 400.
 6. Throttling: burst above 20 requests → some 429.
-7. `terraform destroy`.
+7. Parquet compaction (to be validated on AWS):
+   1. After `terraform apply`, run `scripts/seed-incidents.sh`, then `scripts/compact-backfill.sh` and check the
+      response (`watermark` = yesterday) and that `s3://<processed>/parquet/day=.../` has `.snappy.parquet` objects.
+   2. In the `api_cache` table the item `compaction#watermark` exists and has no `ttl` attribute.
+   3. Run `scripts/compact-backfill.sh` again: no change in the object count per day (idempotent).
+   4. `GET /analytics/severity-trend?days=30` returns the same numbers before and after the backfill (bypass
+      the cache by waiting for the 60 s floor and inserting an incident).
+   5. `scripts/measure-athena-scan.sh <from> <to>` over compacted days; record `DataScannedInBytes` and engine
+      time for both tables in your notes (do not expect a large gain at seed volume).
+   6. Invoke the weekly summary Lambda and check the report still arrives, as plain text.
+   7. Trigger the schedule manually (invoke `<prefix>-compaction` with `{}`) and check the alarm stays quiet.
+8. `terraform destroy` (the `processed` bucket is not force-destroyed: empty `parquet/` and `incidents/` first).
 
 ## Detection and response, validated on real AWS (us-west-2, 25 Oct 2026)
 
@@ -51,7 +69,8 @@ Findings:
 
 - **Bug found and fixed.** The detector crashed on events with `requestParameters: null` (typical of denied
   calls). Fix: `event['detail'].get('requestParameters') or {}`. The failure was silent, which is why the
-  1.1 list includes surfacing detector errors.
+  1.1 list included surfacing detector errors, now done: a caught error emits the `SIEMLite/PipelineErrors`
+  metric, which has an alarm (to be validated on AWS).
 - **Duplicate alerts.** An alert is sent for every event at HIGH or above, so one burst produces several
   emails. Known; dedupe per window is planned for 1.1.
 - **Scores depend on arrival.** A burst of N calls may be scored in partial batches, so intermediate

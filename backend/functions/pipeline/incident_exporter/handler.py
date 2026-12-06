@@ -14,6 +14,13 @@ s3 = boto3.client('s3')
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
+
+def emit_error():
+    # CloudWatch Embedded Metric Format line: Lambda turns it into the SIEMLite/PipelineErrors metric.
+    # Same as shared/metrics.py, inlined because this function is zipped without shared/
+    print(json.dumps({"_aws": {"Timestamp": int(time.time() * 1000), "CloudWatchMetrics": [{"Namespace": "SIEMLite", "Dimensions": [["Function"]], "Metrics": [{"Name": "PipelineErrors", "Unit": "Count"}]}]}, "Function": "incident_exporter", "PipelineErrors": 1}))
+
+
 RAW_BUCKET = os.environ.get('RAW_BUCKET_NAME')
 PROCESSED_BUCKET = os.environ.get('PROCESSED_BUCKET_NAME')
 
@@ -93,3 +100,4 @@ def lambda_handler(event, context):
             logger.info(f"Incident exported to processed: s3://{PROCESSED_BUCKET}/{processed_key}")
         except Exception as e:
             logger.error(f"Error exporting record: {str(e)}")
+            emit_error()

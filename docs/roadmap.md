@@ -10,21 +10,27 @@ analytics with ATT&CK coverage, response page, search, session handling). It is 
 and was validated against the real API in us-west-2, together with the detection and response paths
 (see [testing](testing.md)).
 
+Parquet compaction is done (after the 1.0 release): a daily Lambda compacts finished days into Parquet with a
+watermark, the analytics reports and the weekly summary read Parquet up to the watermark and JSON after it, and
+`scripts/compact-backfill.sh` backfills existing data (see [decisions](decisions.md), item 15). Its gain at current
+volume is still to be measured on AWS with `scripts/measure-athena-scan.sh`.
+
 Remaining before tagging 1.0: rotate the `admin01` access key (`scripts/rotate-admin-key.sh`), screenshots in the
 README, and the `v1.0` tag.
 
 ## 1.1: hardening and depth
 
-- MFA for Cognito (TOTP).
+- ~~MFA for Cognito (TOTP).~~ Done: `cognito_mfa` variable (off by default).
+- ~~Surface detector errors.~~ Done: `SIEMLite/PipelineErrors` metric and alarms.
 - AWS WAF (rate-based rules) on CloudFront / API Gateway.
-- Customer-managed KMS keys: S3 buckets, API log group, DynamoDB, Lambda environment; S3 access logging;
-  Lambda dead-letter queues. Removes the matching Checkov skips.
+- Customer-managed KMS keys: S3 buckets, API log group, Lambda log groups, DynamoDB, Lambda environment; S3 access
+  logging. Removes the matching Checkov skips.
+- ~~Lambda dead-letter queues.~~ Done: one pipeline DLQ with retry limits and an alarm.
 - Rotate the long-lived IAM key used for administration; prefer SSO/role-based access.
-- Parquet + periodic compaction job (Glue) for the processed layer, with backfill script for existing data.
 - `POST /actions` (admin group only): acknowledge/close incident, manual SOAR re-run, with an audit trail.
 - Search through Athena when `FilterExpression` stops being viable.
 - Atomic counters (updated from the stream) for `/stats` if the table grows.
-- Log-group retention for all Lambdas.
+- ~~Log-group retention for all Lambdas.~~ Done: Terraform-managed log groups, `log_retention_days`.
 - A longer range for the Athena reports (`ALLOWED_DAYS` is 7/30/90, so "Total" in the dashboard is exact only for
   severity counts; check S3 retention first, then raise `API_MAX_DAYS` in `frontend/js/data.js`).
 - Recovery tag (SOAR v2): a resource tagged for recovery gets its configuration saved and can be rebuilt after
