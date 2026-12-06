@@ -84,7 +84,22 @@ Checklist:
      `statusHistory`, and that its other attributes did not change. Check in the browser's network tab that the
      preflight (`OPTIONS`) of the POST succeeds.
    - Check that the Athena reports are unaffected: the exporter ignores the `MODIFY` stream record.
-9. `terraform destroy` (the `processed` bucket is not force-destroyed: empty `parquet/` and `incidents/` first).
+9. System health (1.2, to be validated on AWS; the handler logic is covered by the moto tests above):
+   - Open Settings in the dashboard as admin and as viewer: the three cards load (Alarms, Pipeline, Analytics). With all
+     alarms OK it says "All N alarms OK".
+   - `curl -i "$API/system/health" -H "Authorization: Bearer $TOKEN"` returns 200 with the five fields; without a
+     token it returns 401.
+   - Force an alarm: `aws cloudwatch set-alarm-state --alarm-name <prefix>-api-5xx --state-value ALARM --state-reason test`.
+     Within a minute (the answer is cached for 60 s) Settings shows it in red with the reason; it returns to OK by itself
+     at the next evaluation.
+   - Send a message to the pipeline queue (`aws sqs send-message --queue-url <dlq url> --message-body test`): the
+     Pipeline card shows 1 message in red. Purge the queue afterwards (`aws sqs purge-queue`).
+   - Print a pipeline error with the shared helper, or invoke a function with a payload that makes it catch an
+     error: `Errors in the last 24 hours` shows the count for that function.
+   - Check the Analytics card: `Parquet compacted through` is yesterday and `Days behind` is 0 after the daily job.
+   - In the Lambda logs of `<prefix>-api-system`, break one permission in a test (for example detach the SQS statement)
+     and check that only the Pipeline card shows "Unavailable" and the log line has the error type but no ARN.
+10. `terraform destroy` (the `processed` bucket is not force-destroyed: empty `parquet/` and `incidents/` first).
 
 ### IP rotation and alert dedupe (to be validated on AWS)
 

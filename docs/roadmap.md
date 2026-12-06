@@ -57,5 +57,11 @@ Done:
   export and the API cache. Handler tests with moto in `backend/tests/`. To be validated on AWS: the route, the
   role and CORS (see [testing](testing.md)).
 
+- System health page in Settings: `GET /system/health` (CloudWatch alarms, dead-letter queue size, `PipelineErrors`
+  per function over 24 hours, Parquet compaction lag), any signed-in user, 60 s cache, served by its own function
+  (`api_system`). The "Preview only" placeholder and the disabled admin buttons are gone: the status of an incident
+  is changed from its own page. Handler tests with moto. To be validated on AWS: IAM, route and the numbers (see
+  [testing](testing.md)). Decision 21.
+
 To be defined after 1.1; candidates: more sequence chains, multi-account ingestion, notification channels beyond email, tunable
 detection rules from the UI, per-user baselines dashboard.

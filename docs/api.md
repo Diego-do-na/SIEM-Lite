@@ -12,6 +12,7 @@ pool (the **access** token, not the ID token).
 | GET | `/stats` | JWT | `api_stats` |
 | GET | `/analytics/{report}` | JWT | `api_analytics` |
 | POST | `/incidents/{severity}/{timestamp}/status` | JWT + `admin` group | `api_actions` |
+| GET | `/system/health` | JWT (any group) | `api_system` |
 
 `POST .../status` is the only write in the API. The token proves who you are; the `admin` group is checked
 inside the Lambda.
@@ -149,6 +150,38 @@ history is part of the incident item and is never trimmed. Each entry is about 1
 
 `lastIncidentAt` is the cache version and the signal the dashboard polls: when it changes, something new
 arrived. It is `null` when there are no incidents.
+
+## `GET /system/health`
+
+State of the stack itself, for the Settings page. Any signed-in user (viewer or admin) can read it.
+
+```json
+{
+  "alarms": {
+    "counts": { "OK": 13, "ALARM": 1, "INSUFFICIENT_DATA": 0 },
+    "alarms": [
+      { "name": "siem-lite-dev-incident-exporter-pipeline-errors", "state": "ALARM", "reason": "Threshold Crossed: …", "updatedAt": 1760000000 }
+    ]
+  },
+  "dlq": { "messages": 0 },
+  "pipelineErrors24h": { "detection": 0, "baseline_updater": 0, "incident_consolidator": 0, "incident_exporter": 2, "soar_response": 0 },
+  "compaction": { "watermark": "2026-12-04", "daysBehind": 1 },
+  "generatedAt": 1760000100,
+  "cached": false
+}
+```
+
+- `alarms`: the CloudWatch alarms whose name starts with `<prefix>-`, firing ones first. `reason` is cut at 200
+  characters; `updatedAt` is when the state last changed (epoch seconds).
+- `dlq.messages`: `ApproximateNumberOfMessages` of the pipeline dead-letter queue. The age of the oldest
+  message is not returned: it only exists as a CloudWatch metric and would need one more call.
+- `pipelineErrors24h`: sum of `SIEMLite/PipelineErrors` per `Function` over the last 24 hours (one `GetMetricData` call).
+- `compaction`: `watermark` is the last day copied to Parquet (`null` if the job never ran); `daysBehind` is the
+  number of days between it and yesterday (UTC), `0` when up to date.
+- Each section is independent: if one AWS call fails, that section is `{ "error": "unavailable" }` and the rest is
+  still returned (the error type is logged, nothing else).
+- The full answer is cached for 60 seconds in the `api_cache` table (`cached: true` when served from it). An answer
+  with a section in error is not cached.
 
 ## `GET /analytics/{report}`
 
