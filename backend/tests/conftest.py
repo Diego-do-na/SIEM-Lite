@@ -44,6 +44,12 @@ ANALYTICS_ENV = {
     'ATHENA_WORKGROUP': 'wg',
 }
 
+SYSTEM_ENV = {
+    'CACHE_TABLE_NAME': 'api-cache',
+    'PREFIX': 'siem-lite-test',
+    'DLQ_URL': 'https://sqs.us-east-1.amazonaws.com/123456789012/siem-lite-test-pipeline-dlq',
+}
+
 
 def load_handler(relative_dir, name):
     # Every function is called handler.py, so each one is loaded under its own module name
@@ -66,6 +72,14 @@ def analytics(monkeypatch):
     for key, value in ANALYTICS_ENV.items():
         monkeypatch.setenv(key, value)
     return load_handler('api/analytics', 'analytics_handler')
+
+
+@pytest.fixture
+def system(monkeypatch, aws):
+    # Needs the mocked AWS first: the handler creates its clients when it is loaded
+    for key, value in SYSTEM_ENV.items():
+        monkeypatch.setenv(key, value)
+    return load_handler('api/system', 'api_system_handler')
 
 
 @pytest.fixture

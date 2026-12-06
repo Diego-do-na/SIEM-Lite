@@ -2,7 +2,7 @@ locals {
     lambda_roles = toset([
         "detection", "baseline_updater", "incident_consolidator",
         "incident_exporter", "weekly_summary", "soar_response", "compaction",
-        "api_incidents", "api_stats", "api_analytics", "api_health", "api_actions"
+        "api_incidents", "api_stats", "api_analytics", "api_health", "api_actions", "api_system"
     ])
 
     # Glue objects the analytics readers (and the compaction job) may use: the catalog, the database and the two incident tables
@@ -375,4 +375,33 @@ resource "aws_iam_role_policy" "api_analytics" {
     name = "api-analytics"
     role = aws_iam_role.lambda["api_analytics"].id
     policy = data.aws_iam_policy_document.api_analytics.json
+}
+
+# api_system: reads the alarms of this stack, the size of the dead-letter queue and the PipelineErrors metric,
+# and keeps its answer for a minute in the cache table. Read-only everywhere except that one cache item
+data "aws_iam_policy_document" "api_system" {
+    statement {
+        actions = ["cloudwatch:DescribeAlarms"]
+        resources = ["arn:aws:cloudwatch:${var.aws_region}:${data.aws_caller_identity.current.account_id}:alarm:${local.prefix}-*"]
+    }
+    # GetMetricData does not support resource-level permissions, so "*" is the only possible value and no
+    # condition can narrow it. It can only read metric values, nothing else, and the function only asks for SIEMLite/PipelineErrors
+    statement {
+        actions = ["cloudwatch:GetMetricData"]
+        resources = ["*"]
+    }
+    statement {
+        actions = ["sqs:GetQueueAttributes"]
+        resources = [aws_sqs_queue.pipeline_dlq.arn]
+    }
+    statement {
+        actions = ["dynamodb:GetItem", "dynamodb:PutItem"]
+        resources = [aws_dynamodb_table.api_cache.arn]
+    }
+}
+
+resource "aws_iam_role_policy" "api_system" {
+    name = "api-system"
+    role = aws_iam_role.lambda["api_system"].id
+    policy = data.aws_iam_policy_document.api_system.json
 }
