@@ -19,7 +19,7 @@ valid token, and nothing destructive even with one (the API is read-only in 1.0)
 | DoS / cost abuse | Stage throttling 10 rps / burst 20; Athena per-query cutoff of 1 GiB; cache with 60 s floor; Lambda timeouts (3–29 s) and 128 MB |
 | Brute force on login | Cognito hosted UI with its built-in throttling and password policy (12 chars) |
 | Information leak in errors | 500 responses return only a `requestId`; details go to CloudWatch via `logger.exception` |
-| Over-privileged functions | One IAM role per Lambda. `api_incidents`: Query/GetItem on one table. `api_stats`: Query + cache Get/Put. `api_analytics`: Athena on one workgroup, Glue read, S3 read on processed bucket, S3 write on the Athena results bucket only |
+| Over-privileged functions | One IAM role per Lambda. `api_incidents`: Query/GetItem on one table. `api_stats`: Query + cache Get/Put. `api_analytics`: Athena on one workgroup, Glue read, S3 read on processed bucket, S3 write on the Athena results bucket only. `compaction`: Athena on the same workgroup, Glue read on the two incident tables, S3 read on `incidents/`, S3 write and delete on `parquet/` only, and Get/Update on the cache table |
 | Wrong-origin browser calls | CORS restricted to `dashboard_origins` (not `*`) |
 
 Two layers on purpose: **token validation** answers "who are you" and lives in API Gateway;

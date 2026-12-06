@@ -89,6 +89,25 @@ resource "aws_cloudwatch_metric_alarm" "pipeline_errors" {
     alarm_actions = [aws_sns_topic.ops.arn]
 }
 
+# The compaction job runs unattended once a day; a failed or timed out run leaves the watermark where it was
+# (the next run retries), but the dashboards slowly lose the Parquet speedup, so it should not go unnoticed
+resource "aws_cloudwatch_metric_alarm" "compaction_errors" {
+    alarm_name = "${local.prefix}-compaction-errors"
+    alarm_description = "The daily Parquet compaction failed"
+    namespace = "AWS/Lambda"
+    metric_name = "Errors"
+    dimensions = {
+        FunctionName = aws_lambda_function.compaction.function_name
+    }
+    statistic = "Sum"
+    period = 86400
+    evaluation_periods = 1
+    threshold = 1
+    comparison_operator = "GreaterThanOrEqualToThreshold"
+    treat_missing_data = "notBreaching"
+    alarm_actions = [aws_sns_topic.ops.arn]
+}
+
 # Anything in the dead-letter queue is an event the pipeline gave up on: it needs a human to look at it
 resource "aws_cloudwatch_metric_alarm" "pipeline_dlq" {
     alarm_name = "${local.prefix}-pipeline-dlq-not-empty"

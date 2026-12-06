@@ -29,6 +29,7 @@ output "lambda_functions" {
         incident_consolidator = aws_lambda_function.incident_consolidator.function_name
         incident_exporter = aws_lambda_function.incident_exporter.function_name
         weekly_summary = aws_lambda_function.weekly_summary.function_name
+        compaction = aws_lambda_function.compaction.function_name
         soar_response = aws_lambda_function.soar_response.function_name
     }
 }
@@ -36,6 +37,11 @@ output "lambda_functions" {
 output "athena_workgroup" {
     description = "Athena workgroup used by the weekly summary"
     value = aws_athena_workgroup.this.name
+}
+
+output "athena_database" {
+    description = "Glue database with the incidents and incidents_parquet tables"
+    value = aws_glue_catalog_database.catalog.name
 }
 
 output "api_url" {

@@ -39,6 +39,18 @@ terraform apply
 terraform output
 ```
 
+After the first apply, compact the existing days into Parquet once (the daily schedule would otherwise do it
+about 10 days per run, with analytics falling back to JSON for the days not compacted yet):
+
+```bash
+../../scripts/compact-backfill.sh                      # from the watermark (or 90 days back) up to yesterday
+../../scripts/compact-backfill.sh 2026-01-01 2026-03-31   # or an explicit range (UTC dates)
+```
+
+It is safe to repeat. Until the watermark exists, every query reads the JSON table only, so nothing breaks if
+you skip this step. After compaction, `../../scripts/measure-athena-scan.sh FROM TO` compares what Athena scans on
+`incidents` and `incidents_parquet` for a range of compacted days.
+
 Outputs used later: `api_url`, `cognito_user_pool_id`, `cognito_client_id`, `cognito_login_url`, `frontend_url`.
 
 The dashboard is deployed by the same `apply`: private S3 bucket, CloudFront with Origin Access Control,

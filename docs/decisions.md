@@ -32,7 +32,7 @@ Each entry: context, decision, alternatives and why they lost, and what it costs
   projection**. No job, no crawler, no workflow.
 - **Why.** At this volume (tens to hundreds of incidents per month) one tiny object per incident costs
   cents, data is queryable immediately, and the dashboard can be live. The small-files problem is real at
-  scale, so it is deferred, not ignored: 1.1 adds a periodic compaction job to Parquet.
+  scale, so it is deferred, not ignored: decision 16 adds a periodic compaction job to Parquet.
 - **Raw vs processed is not redundancy.** Raw is the immutable original (audit, reprocessing); processed is
   a curated, flat projection shaped for queries.
 - **Cost.** About USD 0.04/month versus about USD 0.3 to 0.5 for the Glue job and crawler.
@@ -135,12 +135,7 @@ authorization is still flagged by `CKV_AWS_309` instead of being hidden by a bla
 - **Why.** Each sentence can be checked against the table beside it, costs nothing per view, works offline with demo data and cannot invent a fact. Bedrock already writes the one narrative that needs judgment, the per-incident triage.
 - **Trade-off.** The rules are written by hand per chart, so a new chart needs its own. Acceptable at this size.
 
-## 15. Alternatives left for later
-
-WAF, CMKs, a compaction job, atomic counters, admin actions (`POST /actions`, admin group only). See
-[roadmap.md](roadmap.md).
-
-## 16. Pipeline errors: an EMF metric, not re-raising
+## 15. Pipeline errors: an EMF metric, not re-raising
 
 - **Context.** The detector and the other pipeline handlers catch every exception and return, so Lambda's
   `Errors` metric never fires and a failure was visible only by reading logs.
@@ -157,5 +152,38 @@ WAF, CMKs, a compaction job, atomic counters, admin actions (`POST /actions`, ad
 - **What the DLQ adds.** Failures that do escape the handlers (timeouts, crashes, throttling, a bad stream
   record) are retried a bounded number of times and then stored in one SQS dead-letter queue with its own alarm,
   instead of being dropped or, for streams, blocking the shard for a day.
-- **Cost.** SQS and EMF are near zero at this volume. The stack now has 12 CloudWatch alarms; 10 are free, the
-  other two cost about USD 0.20 a month.
+- **Cost.** SQS and EMF are near zero at this volume. The stack now has 13 CloudWatch alarms; 10 are free, the
+  other three cost about USD 0.30 a month.
+
+## 16. JSON landing, daily Parquet compaction and a watermark union
+
+- **Context.** Decision 3 deferred Parquet. One tiny JSON object per incident is the right landing format
+  (queryable within seconds), but it is the wrong format to scan: Athena opens every object and reads every
+  column of every row.
+- **Decision.** Keep the JSON landing. A daily Lambda copies each finished day to Parquet
+  (`INSERT INTO incidents_parquet SELECT ... FROM incidents WHERE day = 'D'`) and records the last compacted
+  day as a watermark in the `api_cache` table. Readers query Parquet up to the watermark and JSON after it,
+  with a literal `day` predicate on both sides (`UNION ALL`, built in Python). JSON is never deleted, so a
+  missing or unreadable watermark falls back to JSON only and results stay correct.
+- **Why a watermark.** Without it a reader cannot know whether a day is already in Parquet, and a query over
+  both tables would count it twice. With it every day is read from exactly one table.
+- **Why not a Glue job or crawler.** Decision 3 removed them for good reasons (idle cost, schedules to
+  maintain, stale data). Athena `INSERT INTO` does the same work with a Lambda that already exists in the
+  pattern of this project, no crawler is needed because of partition projection, and the job stays a few
+  lines of Python plus one SQL statement. A Glue job also bills a 1 DPU minimum per run.
+- **Failure model.** The watermark moves only after a day succeeded; each day is deleted and rewritten, so
+  re-runs and retries are idempotent; an unfinished run resumes the next day. A CloudWatch alarm reports
+  failed runs.
+- **Honest note on the gain.** At the current volume (tens to hundreds of incidents a month) the partitions
+  hold a handful of tiny objects and Athena bills a 10 MB minimum per query, so the scanned bytes and the
+  latency are probably about the same. The benefit grows with volume (columnar reads, no per-object
+  overhead). It is not claimed here: measure it on your data with `scripts/measure-athena-scan.sh FROM TO`,
+  which prints `DataScannedInBytes` and engine time for the same query on both tables.
+- **Cost.** One Lambda run and a few Athena queries per day: cents per month.
+- **Trade-off.** One more moving part and a second table to keep in step with the first (the column list
+  comes from one Terraform local, and the compaction SQL lists the columns explicitly).
+
+## 17. Alternatives left for later
+
+WAF, CMKs, atomic counters, admin actions (`POST /actions`, admin group only). See
+[roadmap.md](roadmap.md).
