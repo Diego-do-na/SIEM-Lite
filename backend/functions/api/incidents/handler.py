@@ -30,7 +30,7 @@ def region_of(item):
 
 def summarize(item):
     # The list leaves out the long Bedrock text and the per-action detail, the detail route has them
-    return {
+    summary = {
         'incidentId': item.get('incidentId'),
         'severity': item.get('severity'),
         'timestamp': item.get('timestamp'),
@@ -42,6 +42,11 @@ def summarize(item):
         'awsRegion': region_of(item),
         'responseTaken': len(item.get('defensiveActions') or []) > 0
     }
+    # Only a correlated incident (same user from several IPs) has these
+    if item.get('correlation'):
+        summary['correlation'] = item['correlation']
+        summary['sourceIPs'] = sorted(item.get('sourceIPs') or [])
+    return summary
 
 
 def text_param(params, name):

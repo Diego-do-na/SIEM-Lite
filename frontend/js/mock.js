@@ -167,6 +167,30 @@ function build() {
             list.push(make(ts, severity));
         }
     }
+    // One correlated incident: the same user from two addresses (IP rotation), without automated response
+    // (the response lives on the per-IP incidents). Added last so the generated data above does not change
+    const rotation = make(now - 1500, "CRITICAL", SCENARIOS.CRITICAL[0]);
+    Object.assign(rotation, {
+        userIdentity: "arn:aws:iam::" + ACCOUNT + ":user/svc-deploy", sourceIPAddress: "MULTIPLE",
+        sourceIPs: ["198.51.100.230", "203.0.113.42"], correlation: "ip-rotation", responseTaken: false, _defensive: []
+    });
+    list.push(rotation);
+    // One sequence incident: a security group created and opened after probing, with bonuses on the aggregate score
+    const denied = (count, name) => ({ count, score: count * 40, awsRegion: "us-east-1", eventSource: sourceOf(name) });
+    list.push({
+        incidentId: "5b7e2c41-90a3-4d1f-8c66-1f0a9d3e7b25", severity: "CRITICAL", timestamp: now - 2700, globalScore: 610,
+        sourceIPAddress: "203.0.113.42", userIdentity: "arn:aws:iam::" + ACCOUNT + ":user/dev-sandbox", mitreTechniques: ["T1110", "T1562.007"],
+        duration: 420, firstSeen: now - 3120, lastSeen: now - 2700, responseTaken: false, awsRegion: "us-east-1",
+        sourceIPs: ["203.0.113.42"], correlation: "sequence",
+        firedSequences: ["diversity-3", "recon-then-change", "sg-open-ingress"],
+        bonuses: { "sg-open-ingress": 200, "recon-then-change": 150, "diversity-3": 60 },
+        _actions: { ListBuckets: denied(3, "ListBuckets"), GetObject: denied(2, "GetObject") },
+        _config: {
+            CreateSecurityGroup: { count: 1, awsRegion: "us-east-1", eventSource: "ec2.amazonaws.com" },
+            AuthorizeSecurityGroupIngress: { count: 1, awsRegion: "us-east-1", eventSource: "ec2.amazonaws.com" }
+        },
+        _defensive: []
+    });
     list.sort((a, b) => b.timestamp - a.timestamp || SEV_ORDER[a.severity] - SEV_ORDER[b.severity]);
     gen = { rand, make };
     return list;
@@ -194,8 +218,17 @@ export function configure(m) {
 const summarize = (i) => ({
     incidentId: i.incidentId, severity: i.severity, timestamp: i.timestamp, globalScore: i.globalScore,
     sourceIPAddress: i.sourceIPAddress, userIdentity: i.userIdentity, mitreTechniques: i.mitreTechniques,
-    duration: i.duration, responseTaken: i.responseTaken, awsRegion: i.awsRegion
+    duration: i.duration, responseTaken: i.responseTaken, awsRegion: i.awsRegion,
+    ...(i.correlation ? { sourceIPs: i.sourceIPs, correlation: i.correlation } : {})
 });
+
+// Names of the breakdown lines of the stored record: actions, then the bonus lines
+const scoresOf = (i) => {
+    const out = {};
+    Object.entries(i._actions).forEach(([name, d]) => { out[name] = d.score; });
+    Object.entries(i.bonuses || {}).forEach(([id, points]) => { out[(id.startsWith("diversity-") ? "diversity:" : "sequence:") + id] = points; });
+    return out;
+};
 
 function detail(i) {
     const user = i.userIdentity.split("/").pop();
@@ -206,13 +239,14 @@ function detail(i) {
     const main = names.slice().sort((a, b) => i._actions[b].score - i._actions[a].score)[0];
     const failed = i._defensive.filter((d) => !d.success);
     const paragraphs = [
-        "The activity matches MITRE ATT&CK " + i.mitreTechniques.join(", ") + ". The heaviest call is " + main + " from " + user + " at " + i.sourceIPAddress + ". The score adds the weight of each action: it shows how serious the actions are, not whether the intent was malicious.",
+        "The activity matches MITRE ATT&CK " + i.mitreTechniques.join(", ") + ". The heaviest call is " + main + " from " + user + " at " + (i.correlation ? i.sourceIPs.length + " different source IPs" : i.sourceIPAddress) + ". The score adds the weight of each action: it shows how serious the actions are, not whether the intent was malicious.",
         i._defensive.length ? (failed.length ? "The automated response ran but did not finish: " + failed[0].detail + ". Manual action is needed. Confirm the state of the resource and review the credentials of " + user + "."
             : "The automated response restored the affected resource. Validate the change with the owner of " + user + " and review recent credentials before closing the incident.")
             : "No automated response applies to these actions. Review the activity with the owner of " + user + " if it is unexpected."
     ];
     return {
-        ...summarize(i), firstSeen: i.firstSeen, lastSeen: i.lastSeen, actionCounts, configChanges: {},
+        ...summarize(i), firstSeen: i.firstSeen, lastSeen: i.lastSeen, actionCounts, configChanges: i._config || {},
+        ...(i.firedSequences ? { firedSequences: i.firedSequences, bonuses: i.bonuses, actionScores: scoresOf(i) } : {}),
         defensiveActions: i._defensive.map((d) => ({ ...d })), insights: paragraphs.join("\n\n")
     };
 }
@@ -237,7 +271,7 @@ function analytics(report, days) {
     }
     if (report === "top-ips") {
         const by = {};
-        inRange.forEach((i) => {
+        inRange.filter((i) => i.sourceIPAddress !== "MULTIPLE").forEach((i) => {
             by[i.sourceIPAddress] = by[i.sourceIPAddress] || { ip: i.sourceIPAddress, incidents: 0, maxScore: 0 };
             by[i.sourceIPAddress].incidents++;
             by[i.sourceIPAddress].maxScore = Math.max(by[i.sourceIPAddress].maxScore, i.globalScore);

@@ -1,19 +1,29 @@
+import importlib.util
 import os
 import sys
-import importlib.util
 from pathlib import Path
 
+# Fake credentials and region before boto3 is imported anywhere: nothing here reaches a real account
+os.environ.update({
+    'AWS_DEFAULT_REGION': 'us-east-1',
+    'AWS_REGION': 'us-east-1',
+    'AWS_ACCESS_KEY_ID': 'testing',
+    'AWS_SECRET_ACCESS_KEY': 'testing',
+    'AWS_SESSION_TOKEN': 'testing',
+    'THRESHOLD_TABLE_NAME': 'threshold-test',
+    'INCIDENT_TABLE_NAME': 'incidents-test',
+    'ALERT_TOPIC_ARN': 'arn:aws:sns:us-east-1:123456789012:alerts-test',
+    'SOAR_RESPONSE_FUNCTION_NAME': 'soar-test',
+    'BEDROCK_MODEL_ID': 'test-model',
+    'ENABLE_BEHAVIOR_BASELINE': 'false',
+})
+
+BACKEND = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BACKEND))  # makes `shared` importable, as in the Lambda zip
+
+import boto3
 import pytest
-
-BACKEND = Path(__file__).resolve().parent.parent
-
-# `from shared import ...` works like in the Lambda zip
-sys.path.insert(0, str(BACKEND))
-
-os.environ.setdefault('AWS_DEFAULT_REGION', 'us-east-1')
-os.environ.setdefault('AWS_ACCESS_KEY_ID', 'testing')
-os.environ.setdefault('AWS_SECRET_ACCESS_KEY', 'testing')
-os.environ.setdefault('AWS_SESSION_TOKEN', 'testing')
+from moto import mock_aws
 
 COMPACTION_ENV = {
     'ATHENA_DATABASE': 'siem_catalog',
@@ -35,9 +45,10 @@ ANALYTICS_ENV = {
 }
 
 
-def load_handler(relative_path, name):
+def load_handler(relative_dir, name):
     # Every function is called handler.py, so each one is loaded under its own module name
-    spec = importlib.util.spec_from_file_location(name, BACKEND / relative_path)
+    path = BACKEND / 'functions' / relative_dir / 'handler.py'
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -47,11 +58,34 @@ def load_handler(relative_path, name):
 def compaction(monkeypatch):
     for key, value in COMPACTION_ENV.items():
         monkeypatch.setenv(key, value)
-    return load_handler('functions/pipeline/compaction/handler.py', 'compaction_handler')
+    return load_handler('pipeline/compaction', 'compaction_handler')
 
 
 @pytest.fixture
 def analytics(monkeypatch):
     for key, value in ANALYTICS_ENV.items():
         monkeypatch.setenv(key, value)
-    return load_handler('functions/api/analytics/handler.py', 'analytics_handler')
+    return load_handler('api/analytics', 'analytics_handler')
+
+
+@pytest.fixture
+def aws():
+    with mock_aws():
+        yield
+
+
+def make_table(name, hash_key, range_key, range_type='S'):
+    return boto3.resource('dynamodb').create_table(
+        TableName=name,
+        BillingMode='PAY_PER_REQUEST',
+        KeySchema=[{'AttributeName': hash_key, 'KeyType': 'HASH'}, {'AttributeName': range_key, 'KeyType': 'RANGE'}],
+        AttributeDefinitions=[
+            {'AttributeName': hash_key, 'AttributeType': 'S'},
+            {'AttributeName': range_key, 'AttributeType': range_type},
+        ],
+    )
+
+
+@pytest.fixture
+def tracker(aws):
+    return make_table(os.environ['THRESHOLD_TABLE_NAME'], 'userIdentity', 'sourceIPAddress')

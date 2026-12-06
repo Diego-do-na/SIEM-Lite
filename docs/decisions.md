@@ -183,7 +183,56 @@ authorization is still flagged by `CKV_AWS_309` instead of being hidden by a bla
 - **Trade-off.** One more moving part and a second table to keep in step with the first (the column list
   comes from one Terraform local, and the compaction SQL lists the columns explicitly).
 
-## 17. Alternatives left for later
+## 17. Per-user aggregate score, alert dedupe and correlated incidents
+
+- **Problem.** The score was kept per `(user, sourceIP)`, so an attacker rotating source IPs split the score
+  across items and none reached a threshold. Also, an email was sent on every event once an item was High or
+  above, so one burst sent many emails.
+- **Decision.** Every event is also written to an aggregate item `(user, ALL)` with the same score increment
+  (the Rule 3 multiplier is computed once per event) and the set of source IPs. Severity for alerting comes from
+  the aggregate. An alert is sent only when a conditional write raises `alertedRank` on the aggregate item, so
+  there is at most one email at High and one at Critical per user and window. SOAR does not use that dedupe: it
+  runs for every critical event.
+- **Why a correlated incident and not a replacement of the per-IP incidents.** SOAR records `defensiveActions`
+  on the per-IP item and the per-IP incident is the audit trail of what was done and from where. Replacing it with
+  one per-user incident would lose that and change the incident model that the dashboard and Athena already use.
+  Instead the aggregate item produces one extra incident (`sourceIPAddress = MULTIPLE`, `correlation =
+  ip-rotation`) and only when two or more IPs took part; with one IP it would duplicate the per-IP incident.
+- **Trade-offs.** Incidents of a rotating attacker appear twice (per IP and correlated), by design. The alert is
+  marked before it is published, so a failed publish is not retried in the same window. The correlated
+  incident is not attributed to IP entities in the dashboard (each IP already has its own incident), and the Glue
+  schema is unchanged, so `sourceIPs` is only in the raw export.
+
+## 18. Sequence rules and diversity bonus on the aggregate item
+
+- **Problem.** Security-group changes and `UpdateTrail` only add MITRE labels, so they could never raise a
+  severity, and a user trying many different things scored the same as one repeating a single call.
+- **Decision.** Three known chains (`sg-open-ingress`, `defense-evasion-chain`, `recon-then-change`) and a
+  diversity bonus (3 and 5 distinct actions) add fixed points, defined as data in `shared/correlation.py`.
+  Values: 200, 200, 150, 60 and 100. They are of the same order as one critical action (400) or a few denied
+  calls (40 each): one chain alone reaches Medium, two reach High, so a chain matters but cannot reach Critical
+  without other evidence. They are judgment calls to recalibrate with real traffic.
+- **Why on the aggregate item.** A chain can be split across source IPs, and the aggregate is the only item that
+  sees the whole user. The same rule on a per-IP item would score the same chain twice and break the rule that
+  the aggregate is always at least as high as any per-IP item.
+- **Why bounded and once per window.** Every rule is a conditional write (`NOT contains(firedSequences, rule)`),
+  so repeating the pattern, or two events racing on the same snapshot, cannot inflate the score. The maximum
+  total bonus is 710, so a bonus can never dominate the weight of real critical actions.
+- **Why no SOAR from bonuses.** The response restores one specific resource and needs the exact parameters of
+  one event (trail name, key id). A bonus describes a pattern, not an event, so there is nothing safe to
+  remediate; SOAR stays limited to the four critical actions. A bonus can still send the alert email.
+- **Order is checked with timestamps already stored** in the `timestamps` lists, so no new attribute per event
+  is needed. Equal seconds count as "followed by" because scripts create and open a group in the same second.
+  For `sg-open-ingress` the first `CreateSecurityGroup` must not be after the first `AuthorizeSecurityGroupIngress`.
+- **Consolidator.** The aggregate item is now also written as an incident when a bonus fired with one IP
+  (`correlation = sequence`, `sourceIPAddress` = the IP). The per-IP item still produces its incident, so two
+  incidents exist for the same window, the sequence one with the higher score. A cleaner rule (write only one)
+  would need the two items to know about each other; they expire independently and each stream record is handled
+  alone, so any such rule would depend on a race. Duplicates are the simple and loss-free choice.
+- **Trade-offs.** The alert email can come from points that no single event caused (the message lists the rules
+  that fired). The rule list is small and fixed; a user-tunable set is a 1.2 product item.
+
+## 19. Alternatives left for later
 
 WAF, CMKs, atomic counters, admin actions (`POST /actions`, admin group only). See
 [roadmap.md](roadmap.md).

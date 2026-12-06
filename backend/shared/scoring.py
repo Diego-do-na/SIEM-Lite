@@ -17,6 +17,13 @@ ACTION_WEIGHTS = {
 # to globalCounts on the configChanges (Rule 1) branch, and they never feed the behavior baseline.
 CRITICAL_CONFIG_EVENTS = {'StopLogging', 'DeleteTrail', 'DisableKey', 'ScheduleKeyDeletion'}
 
+# Sort key of the per-user aggregate item in the threshold tracker (the other items use the source IP).
+# It sums the score of one user across every source IP, so rotating IPs cannot split the score.
+AGGREGATE_SK = 'ALL'
+
+# Used to alert at most once per severity level and window: the aggregate item remembers the highest rank alerted
+SEVERITY_RANK = {'LOW': 1, 'MEDIUM': 2, 'HIGH': 3, 'CRITICAL': 4}
+
 
 def get_severity(score):
     if score >= 600:

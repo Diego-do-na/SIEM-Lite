@@ -10,6 +10,22 @@ deliberately failing PR).
 
 ## Lambda logic (local, moto)
 
+Unit tests in `backend/tests/` (pytest, moto, no AWS account needed):
+
+```bash
+pip install pytest moto boto3
+cd backend/tests && python -m pytest -q
+```
+
+They cover the detection Lambda (per-IP and aggregate scores, `sourceIPs`, same increment on both items, Rule 3
+off keeps the per-IP numbers, one SNS alert per severity rank, SOAR invoked for every critical event even when the
+alert is deduplicated; each sequence rule fires once, order matters, diversity tiers, a second evaluation of the
+same snapshot adds nothing, no bonus on per-IP items, bonuses never call SOAR) and the consolidator (an aggregate
+item with one IP and no bonus is skipped, with two IPs it writes a `MULTIPLE` incident, with one IP and bonuses a
+`sequence` incident; Bedrock is replaced by a stub). They are not run in CI yet.
+
+The API functions were exercised earlier against moto-mocked DynamoDB, covering:
+
 The API functions were exercised against moto-mocked DynamoDB, covering:
 
 - keyset pagination over 30 incidents in 5 pages, including ties on the same second across severities
@@ -51,6 +67,44 @@ Checklist:
    6. Invoke the weekly summary Lambda and check the report still arrives, as plain text.
    7. Trigger the schedule manually (invoke `<prefix>-compaction` with `{}`) and check the alarm stays quiet.
 8. `terraform destroy` (the `processed` bucket is not force-destroyed: empty `parquet/` and `incidents/` first).
+
+### IP rotation and alert dedupe (to be validated on AWS)
+
+In a test account, with a test IAM user, from two different networks (for example home and a phone hotspot or
+VPN):
+
+1. From network A run `aws cloudtrail stop-logging --name <trail>`; from network B run
+   `aws kms disable-key --key-id <key>`.
+2. Expect two emails at most: one High, then one Critical (the aggregate reached 800), not one per event. The
+   Critical email says "Source IPs seen in the window: 2". SOAR must restore logging and the key (check
+   `IsLogging` and the key state).
+3. Repeat `stop-logging` again within 15 minutes: no new email, but logging is restored again.
+4. In the tracker table, items `(user, <ipA>)`, `(user, <ipB>)` have 400 each and `(user, ALL)` has 800,
+   `sourceIPs` with both IPs and `alertedRank` 4.
+5. About 15 minutes after the last event: two per-IP incidents and one correlated incident
+   (`MULTIPLE`, "Correlated: same user from 2 IPs") in the dashboard. With a single IP only the per-IP incident
+   appears.
+6. `scripts/seed-incidents.sh` also inserts one correlated incident for the dashboard and exporter.
+
+### Sequence rules (to be validated on AWS)
+
+In a test account, with a test IAM user that may create security groups, in a throwaway VPC (nothing is attached
+to the group, so nothing is really exposed):
+
+1. `aws ec2 create-security-group --group-name siem-seq-test --description test --vpc-id <vpc>`
+2. Within 15 minutes: `aws ec2 authorize-security-group-ingress --group-id <sg> --protocol tcp --port 22 --cidr 0.0.0.0/0`
+3. In the tracker table, item `(user, ALL)` has `bonuses = {sg-open-ingress: 200}`, `firedSequences` with that rule
+   and `globalCounts` 200 (Medium: no email, no SOAR). Repeat step 2: nothing is added again. The per-IP item
+   has no `bonuses`.
+4. Add a few denied calls (for example `aws iam list-users` with a user that may not call it) and repeat
+   a security-group change: `recon-then-change` (+150) and diversity (+60 at 3 different actions) appear in
+   `bonuses`; when the total crosses 400 an alert email arrives and names the rules.
+5. About 15 minutes after the last event: a `sequence` incident with the bonus lines in "How the score was built"
+   and "Sequence detected: Security group created, then opened", next to the per-IP incident.
+6. Clean up: `aws ec2 revoke-security-group-ingress --group-id <sg> --protocol tcp --port 22 --cidr 0.0.0.0/0`
+   and `aws ec2 delete-security-group --group-id <sg>` (these two are recorded but add no score).
+
+No new recurring cost: the bonuses are extra writes on an item that already exists (a few per window).
 
 ## Detection and response, validated on real AWS (us-west-2, 25 Oct 2026)
 

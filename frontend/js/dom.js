@@ -160,6 +160,11 @@ export function countUp(node, to, { from = 0, ms = 700, format = fmtNum } = {}) 
     requestAnimationFrame(step);
 }
 
+// A correlated incident (same user from several IPs) has sourceIPAddress "MULTIPLE" and the addresses in sourceIPs.
+// It is not an IP entity: each address already has its own incident, so counting it there too would double count
+export const isCorrelated = (item) => item.sourceIPAddress === "MULTIPLE";
+export const ipOf = (item) => (isCorrelated(item) ? "" : item.sourceIPAddress || "");
+
 export const userShort = (arn) => String(arn || "").split("/").pop() || String(arn || "");
 
 export function accountOf(arn) {

@@ -4,7 +4,7 @@
 // A row opens the page of that entity (#/entity/ip/<ip>, #/entity/user/<name>).
 
 import * as data from "../data.js";
-import { el, sevBadge, sevClass, sevOfScore, userShort, relTime, fmtNum, fmtPct, plural, attachTip, fullDate } from "../dom.js";
+import { el, sevBadge, sevClass, sevOfScore, userShort, ipOf, relTime, fmtNum, fmtPct, plural, attachTip, fullDate } from "../dom.js";
 import { emptyBlock } from "../charts.js";
 import { panel, pageHead } from "./ui.js";
 import { regionMap } from "./regionmap.js";
@@ -19,9 +19,9 @@ const LINKED = 3;
 function aggregate(items, kind) {
     const map = new Map();
     items.forEach((i) => {
-        const name = kind === "ip" ? i.sourceIPAddress : userShort(i.userIdentity);
+        const name = kind === "ip" ? ipOf(i) : userShort(i.userIdentity);
         if (!name) return;
-        const other = kind === "ip" ? userShort(i.userIdentity) : i.sourceIPAddress;
+        const other = kind === "ip" ? userShort(i.userIdentity) : ipOf(i);
         const row = map.get(name) || { name, count: 0, maxScore: 0, mitigated: 0, last: 0, others: new Map() };
         row.count++;
         row.maxScore = Math.max(row.maxScore, Number(i.globalScore) || 0);

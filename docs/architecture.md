@@ -12,7 +12,7 @@ flowchart LR
         CT[CloudTrail] --> EB[EventBridge]
         EB --> DET[Lambda detection]
         DET --> TT[(threshold_tracker)]
-        DET -->|HIGH/CRITICAL| SNS[SNS alerts]
+        DET -->|first HIGH, first CRITICAL per window| SNS[SNS alerts]
         DET -->|critical action| SOAR[Lambda SOAR-lite]
         TT -- TTL expiry --> STR[DynamoDB Streams]
         STR --> CON[Lambda consolidator]
@@ -49,6 +49,42 @@ flowchart LR
 
 The detection tier, SOAR-lite and Bedrock triage are described in the [README](../README.md#pipeline-walkthrough).
 This document covers what sits behind the incident table.
+
+## Threshold tracker items
+
+`threshold_tracker` has the key `(userIdentity, sourceIPAddress)` and holds two kinds of items per user, both
+with the same 15-minute sliding TTL:
+
+| Item | Sort key | Written by | Used for |
+|---|---|---|---|
+| Per-IP | the real source IP | every event | per-IP incident, SOAR `defensiveActions` |
+| Aggregate | `ALL` (`scoring.AGGREGATE_SK`) | every event, same increment | severity, alerts, correlated incident |
+
+The aggregate item also has `sourceIPs` (a string set) and `alertedRank` (the highest severity already emailed,
+LOW=1 to CRITICAL=4). The detector sends an alert only if a conditional write moves `alertedRank` up, so there is
+at most one email per severity level, user and window. SOAR is invoked for every critical event, outside that
+dedupe. When the aggregate item expires, the consolidator writes a correlated incident only if `sourceIPs` has
+two or more addresses (`sourceIPAddress = MULTIPLE`, `correlation = ip-rotation`, `sourceIPs` as a list). The
+Streams filter (TTL removals only) matches the aggregate items too, and no IAM change is needed: conditional
+`UpdateItem` uses the same permission.
+
+### Correlation bonuses (1.2)
+
+After the aggregate write (which returns the whole item, `ALL_NEW`), `shared/correlation.py` evaluates the
+sequence rules and diversity tiers on it. For each rule that holds and is not in `firedSequences`, the detector
+creates the `bonuses` map if needed and then does one conditional update:
+`SET globalCounts = globalCounts + :bonus, bonuses.<id> = :bonus ADD firedSequences :rule` with the condition
+`attribute_not_exists(firedSequences) OR NOT contains(firedSequences, :rule)`. If two events evaluate the same
+snapshot, the second update fails its condition and adds nothing. The severity is then computed from the
+`globalCounts` returned by the last bonus update, so the alert dedupe and SOAR logic are unchanged (SOAR still
+depends only on the event name). Per-IP items never get `bonuses` or `firedSequences`.
+
+When the aggregate item expires, the consolidator writes an incident if it has two or more IPs (as before) or at
+least one fired rule. With one IP and bonuses the incident has `sourceIPAddress` = that IP and `correlation =
+sequence`; the per-IP incident for the same window is still written. The incident carries `bonuses`,
+`firedSequences`, the technique list of the fired rules and bonus lines in `actionScores`.
+
+Cost: one more item and about four more write requests per event (on-demand). Negligible at this volume.
 
 ## Data flow of an incident
 

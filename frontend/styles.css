@@ -420,6 +420,10 @@ a:hover { text-decoration: underline; }
 .inc-response small, .inc-timeline small, .inc-attack small { display: block; margin-top: 2px; color: var(--text-3); font-size: 12px; overflow-wrap: anywhere; }
 .inc-attack li { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border); }
 .inc-attack li:first-child { border-top: 0; padding-top: 0; }
+.inc-corr { margin-top: 12px; color: var(--text-2); font-size: 13px; font-weight: 500; }
+.inc-ips { margin: 0; padding: 0; list-style: none; }
+.inc-ips li { padding: 8px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.inc-ips li:first-child { border-top: 0; padding-top: 0; }
 .inc-attack .chip { margin: 0; flex: none; }
 .inc-timeline li { position: relative; display: flex; gap: 14px; padding-bottom: 16px; }
 .inc-timeline li:last-child { padding-bottom: 0; }
