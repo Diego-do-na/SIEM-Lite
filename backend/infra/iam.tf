@@ -329,6 +329,11 @@ data "aws_iam_policy_document" "api_actions" {
         actions = ["dynamodb:UpdateItem"]
         resources = [aws_dynamodb_table.incident_reports.arn]
     }
+    # Only to turn the caller's Cognito username into the e-mail shown in the status history
+    statement {
+        actions = ["cognito-idp:AdminGetUser"]
+        resources = [aws_cognito_user_pool.this.arn]
+    }
 }
 
 resource "aws_iam_role_policy" "api_actions" {
@@ -400,9 +405,12 @@ resource "aws_iam_role_policy" "api_analytics" {
 # api_system: reads the alarms of this stack, the size of the dead-letter queue and the PipelineErrors metric,
 # and keeps its answer for a minute in the cache table. Read-only everywhere except that one cache item
 data "aws_iam_policy_document" "api_system" {
+    #checkov:skip=CKV_AWS_356:DescribeAlarms is authorized against "*" (scoped ARNs were denied on AWS); it only reads alarm metadata
     statement {
+        # Scoped to the alarm ARNs, DescribeAlarms was denied on AWS (Settings showed "Unavailable"): the call is
+        # authorized against "*", the prefix is only a filter. It returns alarm metadata, nothing else
         actions = ["cloudwatch:DescribeAlarms"]
-        resources = ["arn:aws:cloudwatch:${var.aws_region}:${data.aws_caller_identity.current.account_id}:alarm:${local.prefix}-*"]
+        resources = ["*"]
     }
     # GetMetricData does not support resource-level permissions, so "*" is the only possible value and no
     # condition can narrow it. It can only read metric values, nothing else, and the function only asks for SIEMLite/PipelineErrors

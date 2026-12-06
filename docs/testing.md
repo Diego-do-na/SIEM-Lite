@@ -33,7 +33,7 @@ deliberately failing PR).
 Unit tests in `backend/tests/` (pytest, moto, no AWS account needed, fake credentials):
 
 ```bash
-pip install pytest moto boto3
+pip install pytest 'moto[cognitoidp]' boto3
 cd backend && python -m pytest tests
 ```
 
@@ -75,7 +75,7 @@ Earlier, the API functions were also exercised by hand against moto, covering:
   after `max_age`
 - error path: 500 with `requestId`, no internals in the body
 
-Unit tests of the Parquet compaction live in `backend/tests` (`pip install pytest moto boto3`, then
+Unit tests of the Parquet compaction live in `backend/tests` (`pip install pytest 'moto[cognitoidp]' boto3`, then
 `cd backend && python -m pytest tests`). They cover the JSON/Parquet range builder (no watermark, range before,
 after and straddling the watermark, empty branches, a literal `day` in every branch of the four reports) and the
 compaction day iteration and watermark rules (resume, first run, failed and timed-out days, early stop, backfill

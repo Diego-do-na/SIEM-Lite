@@ -164,3 +164,24 @@ def test_list_has_status_and_filters_by_it(incidents, incident_table):
     assert [i['incidentId'] for i in list_call(incidents, status='closed')[1]['items']] == ['inc-2']
     assert list_call(incidents, status='acknowledged')[1]['items'] == []
     assert list_call(incidents, status='bogus')[0] == 400
+
+
+def test_username_is_resolved_to_email_through_cognito(actions, incident_table):
+    import boto3
+    idp = boto3.client('cognito-idp')
+    pool = idp.create_user_pool(PoolName='p')['UserPool']['Id']
+    sub = idp.admin_create_user(UserPoolId=pool, Username='user-abc',
+                                UserAttributes=[{'Name': 'email', 'Value': 'diego@example.com'}])
+    actions.USER_POOL_ID = pool
+    actions._emails.clear()
+    code, body = call(actions, event(body={'status': 'closed'}))
+    assert code == 200
+    assert stored(incident_table)['statusUpdatedBy'] == 'diego@example.com'
+
+
+def test_cognito_failure_keeps_the_username(actions, incident_table):
+    actions.USER_POOL_ID = 'us-west-2_doesnotexist'
+    actions._emails.clear()
+    code, _ = call(actions, event(body={'status': 'closed'}))
+    assert code == 200
+    assert stored(incident_table)['statusUpdatedBy'] == 'user-abc'

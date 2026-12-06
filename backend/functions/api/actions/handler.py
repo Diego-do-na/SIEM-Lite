@@ -13,6 +13,28 @@ logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
 table = boto3.resource('dynamodb').Table(os.environ['INCIDENT_TABLE_NAME'])
+USER_POOL_ID = os.environ.get('USER_POOL_ID')
+_cognito = None
+_emails = {}
+
+
+def author(event):
+    # The access token carries no e-mail, only the Cognito username (an opaque id). The audit trail is read by
+    # people, so look the e-mail up once per username and container; on any failure keep the id
+    caller = api.caller_id(event)
+    if not caller or '@' in caller or not USER_POOL_ID:
+        return caller
+    if caller not in _emails:
+        global _cognito
+        try:
+            _cognito = _cognito or boto3.client('cognito-idp')
+            attrs = _cognito.admin_get_user(UserPoolId=USER_POOL_ID, Username=caller).get('UserAttributes', [])
+            email = next((a['Value'] for a in attrs if a.get('Name') == 'email'), None)
+            _emails[caller] = email.strip()[:128] if email else caller
+        except Exception as e:
+            logger.warning(f"Could not resolve the author's e-mail: {type(e).__name__}")
+            return caller
+    return _emails[caller]
 
 # Only these fields can come in the body, anything else is a 400 (no mass assignment)
 ALLOWED_FIELDS = {'status', 'note'}
@@ -67,7 +89,7 @@ def change_status(event):
     severity, timestamp = api.parse_incident_key(event.get('pathParameters') or {})
     status, note = validate(read_body(event))
 
-    caller = api.caller_id(event)
+    caller = author(event)
     if not caller:
         # An audit trail without an author is worthless, so refuse instead of writing "unknown"
         return api.error(403, 'the caller could not be identified')
